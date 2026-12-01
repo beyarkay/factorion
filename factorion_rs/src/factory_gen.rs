@@ -3820,6 +3820,18 @@ impl Cargo {
     }
 }
 
+/// Pair each side-loaded lane's two sources with its flanks north to south.
+/// Which ingredient takes which flank is random already, so the pairing costs
+/// no variety, and the two routes less often have to cross.
+fn uncross(feeds: &[(Item, Cell, Direction)], sources: &mut [Cell]) {
+    for k in 1..sources.len() {
+        let flanks = feeds[k - 1].2 == Direction::South && feeds[k].2 == Direction::North;
+        if flanks && sources[k - 1].1 > sources[k].1 {
+            sources.swap(k - 1, k);
+        }
+    }
+}
+
 /// A two- or three-ingredient product (tier-1 craftable) with an ingredient
 /// `x` that is itself crafted from one or two ingredients.
 struct TwoStage {
@@ -4063,7 +4075,8 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         if free.len() <= heads.len() {
             continue;
         }
-        let markers = rng.sample(&free, heads.len() + 1);
+        let mut markers = rng.sample(&free, heads.len() + 1);
+        uncross(&lane_feeds, &mut markers[..heads.len()]);
         let (sources, sink_pos) = (&markers[..heads.len()], markers[heads.len()]);
 
         let mut taken = structure;
@@ -4351,7 +4364,8 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
         if free.len() <= n_sources {
             continue;
         }
-        let markers = rng.sample(&free, n_sources + 1);
+        let mut markers = rng.sample(&free, n_sources + 1);
+        uncross(&lane_feeds, &mut markers[..n_sources]);
         let (sources, sink_pos) = (&markers[..n_sources], markers[n_sources]);
 
         let mut taken = structure;
