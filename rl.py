@@ -18,39 +18,32 @@ import copy
 import os
 import random
 import time
-from typing import Iterator
+from typing import Iterator, Optional
 
-import factorion_rs
 import numpy as np
 import torch
 import torch.optim as optim
 import tqdm
 import tyro
 
-from denoise import (
-    CH_PART,
-    built_tiles,
-    free_mask,
-    generate,
-    legalize,
-    load_denoiser,
-    repower,
-    score_world,
-    world_to_state,
-)
+from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, repower, score_world, world_to_state
 from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Channel, Factory, LessonKind, blank_entities
 from sft import (
     assert_device_ok,
+    boxed_factory,
     build_eval_factories,
     build_lesson,
+    build_tight_factories,
     corrupt_states,
     cuda_env_info,
     denoise_step,
     generation_metrics,
     opened,
+    packed_factory,
     resolve_checkpoint,
     squeezed,
     upload_replacing,
+    wrapped,
 )
 from training_config import RlArgs, SftArgs, wsd_multiplier
 
@@ -70,41 +63,50 @@ def _signature(args: RlArgs) -> str:
     )
 
 
-def _factories(args: RlArgs) -> Iterator[tuple[LessonKind, Factory, Factory]]:
-    """Fresh training (kind, factory, task) forever, kinds drawn uniformly. The
-    task is what gets built: the factory itself, the lesson squeezed
-    (`sft.squeezed`, `squeeze_frac` of the time) or given the whole grid
-    (`sft.opened`, `open_frac`)."""
+def _factories(args: RlArgs) -> Iterator[tuple[Optional[LessonKind], Factory, Factory, str]]:
+    """Fresh training (kind, factory, task, pool) forever, kinds drawn
+    uniformly. The task is what gets built and `pool` names its rollout/
+    block: a trial (`"trial_"`); several lessons packed on one grid
+    (`sft.packed_factory`, `pack_frac` of the lessons, `"pack_"`, no kind) or
+    one made tight (`sft.wrapped`, `wrap_frac`, `"wrap_"`), each with up to
+    three of its own tiles walled; or else the lesson itself (`""`), squeezed
+    (`sft.squeezed`, `squeeze_frac`, `"squeezed_"`) or given the whole grid
+    (`sft.opened`, `open_frac`, `"open_"`)."""
     rng = random.Random(args.seed)
     seed = _TRAIN_SEED_BASE + args.seed * 10_000_000
     while True:
-        kind = rng.choice(TRAINING_KINDS)
+        kind: Optional[LessonKind] = rng.choice(TRAINING_KINDS)
         seed += 1
-        factory = build_lesson(kind, seed, args.size, args.box_frac)
+        tight, room = rng.random(), rng.random()
+        if LESSON_IS_TRIAL[kind]:
+            factory, pool = build_lesson(kind, seed, args.size, args.box_frac), "trial_"
+        elif tight < args.pack_frac:
+            kind, factory, pool = None, packed_factory(seed, args.size), "pack_"
+        elif tight < args.pack_frac + args.wrap_frac:
+            boxed = boxed_factory(kind, seed, args.size)
+            factory, pool = boxed and wrapped(boxed, seed), "wrap_"
+        else:
+            factory, pool = build_lesson(kind, seed, args.size, args.box_frac), ""
         if factory is None:
             continue
-        task, room = None, rng.random()
-        if LESSON_IS_TRIAL[kind]:
-            pass
-        elif room < args.squeeze_frac:
-            task = squeezed(factory, rng.randint(0, 3), rng.randint(0, 6), seed)
-        elif room < args.squeeze_frac + args.open_frac:
-            task = opened(factory)
-        yield kind, factory, task or factory
-
-
-def _whc(worlds_CWH: list[np.ndarray]) -> np.ndarray:
-    return np.ascontiguousarray(np.stack(worlds_CWH).transpose(0, 2, 3, 1)).astype(np.int64)
+        task = factory
+        if pool in ("pack_", "wrap_"):
+            task = squeezed(factory, 0, rng.randint(0, 3), seed) or factory
+        elif pool == "" and room < args.squeeze_frac:
+            if less := squeezed(factory, rng.randint(0, 3), rng.randint(0, 6), seed):
+                task, pool = less, "squeezed_"
+        elif pool == "" and room < args.squeeze_frac + args.open_frac:
+            task, pool = opened(factory), "open_"
+        yield kind, factory, task, pool
 
 
 def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     """`group_size` builds of each (kind, factory, task) in `batch`, their
     scores, and the training targets: each task's best build (none when all
-    its builds scored alike) and the lesson references, pruned of what their
-    throughput doesn't need when `prune_targets`."""
+    its builds scored alike) and the lesson references."""
     device = next(model.parameters()).device
     G = args.group_size
-    cond = torch.as_tensor(np.stack([world_to_state(blank_entities(t)[0].numpy()) for _, _, t in batch]))
+    cond = torch.as_tensor(np.stack([world_to_state(blank_entities(t)[0].numpy()) for _, _, t, _ in batch]))
     cond = cond.to(device).repeat_interleave(G, 0)
     model.eval()
     outs = [generate(model, c, gen.gen_steps, gen.gen_refine, args.temperature, generator) for c in cond.split(_CHUNK)]
@@ -121,14 +123,9 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
         s["score"] /= 1 + args.tile_cost_scale * s["tiles"]
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
     picks = [f * G + int(r.argmax()) for f, r in enumerate(reward) if r.max() > r.min()]
-    best = [worlds[i] for i in picks]
-    refs = [f.world_CWH.numpy() for kind, f, _ in batch if not LESSON_IS_TRIAL[kind]]
-    built = sum(built_tiles(w) for w in best)
-    if args.prune_targets:
-        best, refs = ([w.transpose(2, 0, 1) for w in factorion_rs.py_prune(_whc(ws))] if ws else ws for ws in (best, refs))
-    pruned = 1 - sum(built_tiles(w) for w in best) / max(built, 1)
-    best, refs = ([world_to_state(w) for w in ws] for ws in (best, refs))
+    best = [world_to_state(worlds[i]) for i in picks]
     keep = [b for b, i in zip(best, picks) if scores[i]["thput"] >= args.archive_min_thput]
+    refs = [world_to_state(f.world_CWH) for _, f, _, pool in batch if pool != "trial_"]
     targets = {k: torch.as_tensor(np.stack(xs)).to(device) if xs else None for k, xs in (("best", best), ("refs", refs))}
     # How unlike each other a factory's builds are: the share of its free
     # tiles on which a build and the next one differ.
@@ -136,7 +133,7 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     grouped = typ.reshape(free.shape)
     differ = (grouped != np.roll(grouped, 1, axis=1)) & free
     diversity = float(differ.sum() / max(free.sum(), 1))
-    return {"scores": scores, "diversity": diversity, "pruned": pruned, "keep": keep, **targets}
+    return {"scores": scores, "diversity": diversity, "keep": keep, **targets}
 
 
 def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs, replay=None) -> dict:
@@ -163,15 +160,13 @@ def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs, replay=None
 
 
 def rollout_metrics(batch, roll: dict, G: int) -> dict:
-    """rollout/ stats, lessons, squeezed lessons and trials pooled apart."""
+    """rollout/ stats, each of `_factories`' pools apart."""
     out: dict = {}
     pools: dict[str, dict[str, list[float]]] = {}
-    for f, (kind, factory, task) in enumerate(batch):
+    for f, (kind, _, _, lesson) in enumerate(batch):
         group = roll["scores"][f * G : (f + 1) * G]
         thput = [s["thput"] for s in group]
-        free = (task.world_CWH[_CH_FOOTPRINT] != 0).sum() - (factory.world_CWH[_CH_FOOTPRINT] != 0).sum()
-        lesson = "" if task is factory else "squeezed_" if free < 0 else "open_"
-        for pool in ("trial_" if LESSON_IS_TRIAL[kind] else lesson, f"{kind.name}/"):
+        for pool in (lesson, *([f"{kind.name}/"] if kind else [])):
             p = pools.setdefault(pool, {})
             p.setdefault("thput", []).extend(thput)
             p.setdefault(f"thput@{G}", []).append(max(thput))
@@ -181,7 +176,6 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
     for pool, p in pools.items():
         out |= {f"rollout/{pool}{k}": float(np.mean(v)) for k, v in p.items()}
     out["rollout/diversity"] = roll["diversity"]
-    out["rollout/pruned"] = roll["pruned"]
     return out
 
 
@@ -211,6 +205,7 @@ def train_rl(args: RlArgs):
         for name, rows, walls in (("squeeze2", 2, 0), ("wall3", 0, 3))
     }
     tight_evals["open"] = [(s, k, opened(f)) for s, k, f in eval_factories[::4] if not LESSON_IS_TRIAL[k]]
+    tight_evals |= build_tight_factories(gen)
     G = args.group_size
     steps_per_iter = args.groups * G * gen.gen_steps
     num_iterations = max(1, args.total_timesteps // steps_per_iter)
@@ -272,7 +267,8 @@ def train_rl(args: RlArgs):
             # SFT's generation eval (`val/` there), keyed `eval/`.
             metrics |= {"eval/" + k.removeprefix("val/"): v for k, v in generation_metrics(ema, eval_factories, gen, device).items()}
             for name, factories in tight_evals.items():
-                metrics[f"eval/{name}/thput@{args.eval_best_of}"] = generation_metrics(ema, factories, gen, device)[key.replace("eval/", "val/")]
+                scores = generation_metrics(ema, factories, gen, device)
+                metrics |= {f"eval/{name}/{k}": scores[f"val/{k}"] for k in (f"thput@{args.eval_best_of}", f"active@{args.eval_best_of}")}
             metrics["perf/eval_seconds"] = time.time() - t0
             tqdm.tqdm.write(
                 f"iter {it} step {global_step} | {key} {metrics[key]:.3f} "

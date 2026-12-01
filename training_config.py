@@ -128,6 +128,12 @@ class RlArgs(SharedArgs):
     open_frac: float = 0.3
     """fraction of lessons built with the whole grid buildable (`sft.opened`):
     out-producing the reference there takes more machines than it has"""
+    wrap_frac: float = 0.15
+    """fraction of lessons made tight (`sft.wrapped`) with up to three of
+    their own tiles walled, so the reference no longer fits its region"""
+    pack_frac: float = 0.25
+    """fraction of lessons that are several packed on one grid
+    (`sft.packed_factory`), walled the same way"""
     archive_size: int = 16384
     """best builds kept for replay, oldest dropped first (0 = none): a build
     that matches its reference is otherwise trained toward once and lost"""
@@ -142,9 +148,6 @@ class RlArgs(SharedArgs):
     repair_power: bool = True
     """power every build's unpowered machines (`denoise.repower`) before it is
     scored, so a best build teaches where its poles go"""
-    prune_targets: bool = True
-    """strip every training target (best builds and lesson references) of the
-    entities its throughput doesn't need (`factorion_rs.py_prune`)"""
     ema_decay: float = 0.95
     """per-iteration decay of the weight EMA that is evaluated and
     checkpointed: the raw weights' eval swings by several points between

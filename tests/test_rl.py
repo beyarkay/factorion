@@ -9,8 +9,8 @@ import torch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import rl  # noqa: E402
-from denoise import DenoiserUNet, built_tiles, load_denoiser, world_to_state  # noqa: E402
-from helpers import TINY, Channel, rs_throughput, str2ent  # noqa: E402
+from denoise import DenoiserUNet, load_denoiser, world_to_state  # noqa: E402
+from helpers import TINY, Channel, str2ent  # noqa: E402
 from rl import _factories, rollout, update  # noqa: E402
 from training_config import RlArgs, SftArgs  # noqa: E402
 
@@ -27,7 +27,7 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
 
     monkeypatch.setattr(rl, "score_world", fake_score)
     model = DenoiserUNet(**TINY)
-    args = RlArgs(groups=2, group_size=3, prune_targets=False)
+    args = RlArgs(groups=2, group_size=3)
     stream = _factories(args)
     roll = rollout(model, [next(stream), next(stream)], args, SftArgs(gen_steps=2, gen_refine=1), None)
     assert roll["best"].shape[0] == 2 and 0 < roll["diversity"] <= 1
@@ -39,9 +39,9 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
 
 
 def test_squeezed_lessons_keep_markers_and_lose_room():
-    stream = _factories(RlArgs(squeeze_frac=1.0, open_frac=0.0))
+    stream = _factories(RlArgs(squeeze_frac=1.0, open_frac=0.0, wrap_frac=0.0, pack_frac=0.0))
     tight = 0
-    for kind, factory, task in (next(stream) for _ in range(12)):
+    for kind, factory, task, _ in (next(stream) for _ in range(12)):
         ent, built = task.world_CWH[Channel.ENTITIES.value], factory.world_CWH[Channel.ENTITIES.value]
         if task is factory:
             continue
@@ -54,25 +54,20 @@ def test_squeezed_lessons_keep_markers_and_lose_room():
 
 
 def test_opened_lessons_have_the_whole_grid():
-    stream = _factories(RlArgs(squeeze_frac=0.0, open_frac=1.0))
-    opened = [task for kind, factory, task in (next(stream) for _ in range(12)) if task is not factory]
+    stream = _factories(RlArgs(squeeze_frac=0.0, open_frac=1.0, wrap_frac=0.0, pack_frac=0.0))
+    opened = [task for kind, factory, task, _ in (next(stream) for _ in range(12)) if task is not factory]
     assert opened and all(bool((t.world_CWH[Channel.FOOTPRINT.value] != 0).all()) for t in opened)
 
 
-def test_targets_keep_only_what_their_throughput_needs(monkeypatch):
-    """A pruned reference still delivers all it did; a build that delivers
-    nothing prunes to an empty target."""
-    scores = iter([0.1, 0.5, 0.2, 0.4, 0.3, 0.2])
-    monkeypatch.setattr(rl, "score_world", lambda *_: {"score": next(scores), "thput": 0.0, "entity_cost": 0.0, "tiles": 0})
-    args = RlArgs(groups=2, group_size=3, open_frac=0.0, squeeze_frac=0.0)
-    stream = (b for b in _factories(args) if not rl.LESSON_IS_TRIAL[b[0]])
-    batch = [next(stream), next(stream)]
-    roll = rollout(DenoiserUNet(**TINY), batch, args, SftArgs(gen_steps=2, gen_refine=1), None)
-    assert all(built_tiles(t[:6].cpu().numpy()) == 0 for t in roll["best"]) and 0 <= roll["pruned"] <= 1
-    for target, (_, factory, _) in zip(roll["refs"], batch):
-        lean = target[:6].cpu().long()
-        assert (lean[0] != 0).sum() <= (factory.world_CWH[0] != 0).sum()
-        assert abs(rs_throughput(lean.permute(1, 2, 0))[0] - factory.max_throughput) < 1e-6
+def test_packed_and_wrapped_tasks_join_the_stream_in_their_own_pools():
+    stream = _factories(RlArgs(squeeze_frac=0.0, open_frac=0.0, wrap_frac=0.4, pack_frac=0.4))
+    drawn = [next(stream) for _ in range(40)]
+    pools = {pool for _, _, _, pool in drawn}
+    assert {"pack_", "wrap_"} <= pools <= {"pack_", "wrap_", "trial_", ""}
+    for kind, factory, task, pool in drawn:
+        assert (kind is None) == (pool == "pack_") and task.max_throughput == factory.max_throughput
+        if pool == "pack_":
+            assert (task.world_CWH[Channel.ENTITIES.value] == str2ent("sink").value).sum() >= 2
 
 
 def test_rl_trains_a_denoiser_checkpoint(tmp_path):
