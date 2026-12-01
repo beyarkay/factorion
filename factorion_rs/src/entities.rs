@@ -416,6 +416,12 @@ impl FactoryEntity for AssemblingMachine {
                 let other_dir = world.direction_at(nx_u, ny_u);
                 let other_id = NodeId::new(other_entity, nx_u, ny_u, None);
 
+                // An arm lying along the machine's edge reaches past it.
+                let beside = ddx == -1 || ddx == n;
+                if beside != matches!(other_dir, Direction::East | Direction::West) {
+                    continue;
+                }
+
                 // Determine edge direction between assembler and the adjacent inserter-like entity.
                 // When the entity's facing direction points away from the assembler body
                 // (e.g. entity is above assembler and faces north), items flow OUT of the
@@ -1398,6 +1404,32 @@ mod tests {
         let edges = asm.connections((1, 1), Direction::None, &w);
 
         assert_eq!(edges.len(), 2);
+    }
+
+    #[test]
+    fn test_inserters_along_an_assembler_edge_do_not_connect() {
+        let recipe = Some(Item::ElectronicCircuit);
+        let asm = AssemblingMachine {
+            kind: Item::AssemblingMachine1,
+            recipe_item: recipe,
+        };
+        // Above the machine's top edge and left of its left edge, every facing.
+        for (slot, through) in [((2, 0), Direction::South), ((0, 2), Direction::East)] {
+            for dir in [
+                Direction::North,
+                Direction::East,
+                Direction::South,
+                Direction::West,
+            ] {
+                let mut w = World::empty(5, 5);
+                w.place(1, 1, Item::AssemblingMachine1, Direction::None, recipe);
+                w.place(slot.0, slot.1, Item::Inserter, dir, None);
+                let connects = !asm.connections((1, 1), Direction::None, &w).is_empty();
+                let along_axis = (dir == Direction::North || dir == Direction::South)
+                    == (through == Direction::South);
+                assert_eq!(connects, along_axis, "{slot:?} {dir:?}");
+            }
+        }
     }
 
     #[test]
