@@ -83,7 +83,7 @@ def launch(a) -> None:
     subprocess.run(["git", "fetch", "-q", "origin", ref], check=True)
     porcelain = subprocess.run(["git", "worktree", "list", "--porcelain"], capture_output=True, text=True).stdout
     for block in porcelain.split("\n\n"):
-        if f"branch refs/heads/{ref}" in block:
+        if f"branch refs/heads/{ref}" in block.split("\n"):
             tree = block.split("\n")[0].removeprefix("worktree ")
             head = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
             dirty = subprocess.run(["git", "-C", tree, "status", "--porcelain", "-uno"], capture_output=True, text=True).stdout
