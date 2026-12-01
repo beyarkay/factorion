@@ -30,7 +30,7 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
     args = RlArgs(groups=2, group_size=3)
     stream = _factories(args)
     roll = rollout(model, [next(stream), next(stream)], args, SftArgs(gen_steps=2, gen_refine=1), None)
-    assert roll["best"].shape[0] == 2
+    assert roll["best"].shape[0] == 2 and 0 < roll["diversity"] <= 1
     for target, world in zip(roll["best"], (worlds[1], worlds[4])):
         assert torch.equal(target.cpu(), torch.as_tensor(world_to_state(world)))
     stats = update(model, torch.optim.Adam(model.parameters(), lr=1e-3), roll, args, SftArgs())

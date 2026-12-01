@@ -124,6 +124,10 @@ class RlArgs(SharedArgs):
     tile_cost_scale: float = 0.01
     """strength of the multiplicative discount on the reward per tile built:
     of two builds with one throughput, the smaller wins"""
+    ema_decay: float = 0.95
+    """per-iteration decay of the weight EMA that is evaluated and
+    checkpointed: the raw weights' eval swings by several points between
+    neighbouring iterations"""
     eval_every: int = 50
     """run the held-out generation eval every N iterations (and on the last)"""
     amp: bool = True
