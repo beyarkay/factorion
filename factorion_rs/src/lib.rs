@@ -27,6 +27,7 @@ mod power;
 mod prune;
 mod render;
 mod rng;
+mod route;
 #[cfg(test)]
 mod textual;
 mod throughput;
@@ -121,6 +122,27 @@ fn py_place_poles(
     if place_poles(&mut world).is_none() {
         return Ok(None);
     }
+    PowerMap::of(&world).write(&mut world);
+    let (data, w, h, c) = world.into_whc();
+    let arr = numpy::ndarray::Array3::from_shape_vec((w, h, c), data)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok(Some(arr.into_pyarray(py).unbind()))
+}
+
+/// `world` with belts laid between its machines, inserters and markers by
+/// [`route::route_belts`], its power channel refreshed, or `None` when no
+/// routing succeeds.
+#[cfg(feature = "pyo3-bindings")]
+#[pyfunction]
+fn py_route_belts(
+    py: Python<'_>,
+    world: PyReadonlyArray3<i64>,
+    seed: u64,
+) -> PyResult<Option<Py<numpy::PyArray3<i64>>>> {
+    let world = World::from_numpy(&world);
+    let Some(mut world) = py.allow_threads(|| route::route_belts(&world, seed)) else {
+        return Ok(None);
+    };
     PowerMap::of(&world).write(&mut world);
     let (data, w, h, c) = world.into_whc();
     let arr = numpy::ndarray::Array3::from_shape_vec((w, h, c), data)
@@ -466,6 +488,7 @@ fn factorion_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_power_map, m)?)?;
     m.add_function(wrap_pyfunction!(py_place_poles, m)?)?;
     m.add_function(wrap_pyfunction!(py_prune, m)?)?;
+    m.add_function(wrap_pyfunction!(py_route_belts, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_graph, m)?)?;
     m.add_function(wrap_pyfunction!(py_entity_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(py_unit_tiles, m)?)?;
