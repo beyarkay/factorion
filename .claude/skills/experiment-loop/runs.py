@@ -235,6 +235,31 @@ def table(a) -> None:
         print(f"\nWARNING: not final yet, re-read before posting: {', '.join(fresh)}", file=sys.stderr)
 
 
+def lint(a) -> None:
+    """List every number in a comment's prose that its pasted code blocks and
+    tables don't contain: each one is a reading of the data to check by hand."""
+    text = Path(a.file).read_text()
+    pasted, prose = [], []
+    for i, part in enumerate(text.split("```")):
+        (pasted if i % 2 else prose).append(part)
+    for part in list(prose):
+        rows = [line for line in part.splitlines() if line.lstrip().startswith("|")]
+        pasted += rows
+    source = " ".join(pasted)
+    numbers = set(re.findall(r"\d+\.\d+|\d+%", source))
+    flagged = []
+    for part in prose:
+        for line in part.splitlines():
+            if line.lstrip().startswith("|"):
+                continue
+            for n in re.findall(r"\d+\.\d+|\d+%", line):
+                if n not in numbers:
+                    flagged.append((n, line.strip()[:140]))
+    for n, line in flagged:
+        print(f"{n:>8}  {line}")
+    print(f"{len(flagged)} numbers in the prose are not in a pasted block: trace each before posting")
+
+
 def close(a) -> None:
     reg = _load()
     for e in reg["runs"]:
@@ -281,6 +306,9 @@ def main() -> None:
     cp.add_argument("run")
     cp.add_argument("outcome", choices=["win", "flat", "loss", "killed"])
     cp.set_defaults(fn=close)
+    lt = sub.add_parser("lint", help="numbers in a comment's prose that its pasted blocks don't contain")
+    lt.add_argument("file")
+    lt.set_defaults(fn=lint)
     sp = sub.add_parser("selfcheck")
     sp.add_argument("--done", action="store_true")
     sp.set_defaults(fn=selfcheck)
