@@ -177,13 +177,15 @@ def boxed_factory(kind: LessonKind, seed: int, size: int) -> Optional[Factory]:
     return replace(factory, world_CWH=world, protected_positions=protected)
 
 
-def wrapped(factory: Factory, seed: int) -> Factory:
-    """`factory` stripped to the entities its throughput needs
-    (`factorion_rs.py_prune`) and buildable only on their tiles plus a random
-    share (up to 30%) of the tiles touching them: a region it all but fills."""
+def wrapped(factory: Factory, seed: int, prune: bool = True) -> Factory:
+    """`factory` buildable only on its own tiles plus a random share (up to
+    30%) of the tiles touching them: a region it all but fills. `prune` first
+    strips it to the entities its throughput needs (`factorion_rs.py_prune`)."""
     g = torch.Generator().manual_seed(seed)
-    lean = factorion_rs.py_prune(_whc(factory.world_CWH)[None])[0].transpose(2, 0, 1)
-    world = torch.from_numpy(np.ascontiguousarray(lean)).to(factory.world_CWH.dtype)
+    world = factory.world_CWH.clone()
+    if prune:
+        lean = factorion_rs.py_prune(_whc(world)[None])[0].transpose(2, 0, 1)
+        world = torch.from_numpy(np.ascontiguousarray(lean)).to(world.dtype)
     occupied = world[Channel.ENTITIES.value] != 0
     ring = nn.functional.max_pool2d(occupied.float()[None, None], 3, stride=1, padding=1)[0, 0].bool() & ~occupied
     spare = torch.rand(ring.shape, generator=g) < torch.rand((), generator=g) * 0.3
@@ -209,18 +211,17 @@ def packed_factory(seed: int, size: int) -> Optional[Factory]:
         part = build_factory(size=rng.randint(8, 10), kind=rng.choice(kinds), seed=seed + 7919 * i)
         if part is None:
             continue
-        part = wrapped(part, seed + i)
+        # Unpruned: pruning every part starves the GPU of factories.
+        part = wrapped(part, seed + i, prune=False)
         w = part.world_CWH
         mine = (w[Channel.ENTITIES.value] != 0) | (w[Channel.FOOTPRINT.value] != Footprint.UNAVAILABLE.value)
         xs, ys = torch.nonzero(mine, as_tuple=True)
         x0, y0, bw, bh = int(xs.min()), int(ys.min()), int(xs.max() - xs.min()) + 1, int(ys.max() - ys.min()) + 1
         mine, w = mine[x0 : x0 + bw, y0 : y0 + bh], w[:, x0 : x0 + bw, y0 : y0 + bh]
-        spots = [
-            (ox, oy)
-            for ox in range(size - bw + 1)
-            for oy in range(size - bh + 1)
-            if not (claimed[ox : ox + bw, oy : oy + bh] & mine).any()
-        ]
+        if bw > size or bh > size:
+            continue
+        windows = np.lib.stride_tricks.sliding_window_view(claimed.numpy(), (bw, bh))
+        spots = np.argwhere(~(windows & mine.numpy()).any(axis=(2, 3))).tolist()
         if not spots:
             continue
         ox, oy = rng.choice(spots)
