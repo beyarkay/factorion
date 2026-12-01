@@ -664,6 +664,10 @@ def train_sft(args: SftArgs):
         acc, n_acc = {}, 0
         t_eval = time.time()
         print("[dbg] eval start", flush=True)
+        try:
+            print("[dbg] cgroup cpu.max:", open("/sys/fs/cgroup/cpu.max").read().strip(), "| torch threads", torch.get_num_threads(), "| RAYON", os.environ.get("RAYON_NUM_THREADS"), "| OMP", os.environ.get("OMP_NUM_THREADS"), flush=True)
+        except OSError as e:
+            print("[dbg] no cgroup cpu.max", e, flush=True)
         metrics |= val_denoise_metrics(ema, val_states, args, device)
         t_gen = time.time()
         print(f"[dbg] val_denoise_metrics {t_gen - t_eval:.1f}s; cpus affinity {len(os.sched_getaffinity(0))} of {os.cpu_count()}", flush=True)

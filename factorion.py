@@ -1003,10 +1003,24 @@ def refresh_power_async(world: torch.Tensor) -> Callable[[], None]:
         copied.record()
 
     def finish() -> None:
+        import time as _t
+        _t0 = _t.time()
         if copied is not None:
             copied.synchronize()
-        powered = torch.from_numpy(factorion_rs.py_power_map(host.numpy().astype(np.int64)))
+        _t1 = _t.time()
+        arr = host.numpy().astype(np.int64)
+        _t2 = _t.time()
+        pm = factorion_rs.py_power_map(arr)
+        _t3 = _t.time()
+        powered = torch.from_numpy(pm)
         batch[:, Channel.POWER.value] = powered.to(batch.device, batch.dtype)
+        if batch.is_cuda:
+            torch.cuda.synchronize()
+        _t4 = _t.time()
+        if _t4 - _t0 > 1.0:
+            n_pole = int(np.isin(arr[..., 0], POLE_ENT_IDS).sum())
+            print(f"[dbg] refresh_power B={len(arr)}: gpu-sync {_t1-_t0:.2f}s astype {_t2-_t1:.2f}s power_map {_t3-_t2:.2f}s write-back {_t4-_t3:.2f}s; pole tiles {n_pole}", flush=True)
+            np.save("/tmp/slow_power_batch.npy", arr.astype(np.uint8))
 
     return finish
 
