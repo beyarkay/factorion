@@ -128,10 +128,10 @@ class RlArgs(SharedArgs):
     open_frac: float = 0.3
     """fraction of lessons built with the whole grid buildable (`sft.opened`):
     out-producing the reference there takes more machines than it has"""
-    wrap_frac: float = 0.15
+    wrap_frac: float = 0.0
     """fraction of lessons made tight (`sft.wrapped`) with up to three of
     their own tiles walled, so the reference no longer fits its region"""
-    pack_frac: float = 0.25
+    pack_frac: float = 0.0
     """fraction of lessons that are several packed on one grid
     (`sft.packed_factory`), walled the same way"""
     archive_size: int = 16384
