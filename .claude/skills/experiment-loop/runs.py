@@ -207,7 +207,12 @@ def table(a) -> None:
     api = wandb.Api(timeout=60)
     cols = [spec.split(":", 1) for spec in a.runs]
     finals = {}
+    fresh = []
     for label, rid in cols:
+        r = api.run(f"{REPO}/{rid}")
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(r.heartbeat_at.replace("Z", "+00:00"))).total_seconds()
+        if r.state != "finished" or age < 600:
+            fresh.append(f"{rid} ({r.state}, last heartbeat {age / 60:.0f} min ago)")
         finals[label] = {}
         for key in a.keys:
             _, kr = _history(api, rid, [key])
@@ -220,6 +225,10 @@ def table(a) -> None:
         print(f"| `{key}` | " + " | ".join(cells) + " |")
     xs = [f"{v[0] / 1e6:.2f}M" if (v := finals[label][a.keys[0]]) else "" for label, _ in cols]
     print("| at | " + " | ".join(xs) + " |")
+    if fresh:
+        # W&B ingests a final row's keys over a few minutes: a just-finished
+        # run once read 0.000 for a metric that settled at 0.021.
+        print(f"\nWARNING: not final yet, re-read before posting: {', '.join(fresh)}", file=sys.stderr)
 
 
 def close(a) -> None:
