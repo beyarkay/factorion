@@ -404,8 +404,9 @@ def denoise_step(model, state, noisy, args: SftArgs, scale=1.0):
     _mark.t = time.perf_counter()
     _PROF["steps"] = _PROF.get("steps", 0) + 1
     logits = model(noisy)
+    _mark("fwd1")
     terms = model.losses(logits, clean, free)
-    _mark("fwd1+loss")
+    _mark("loss1")
     if args.unroll:
         # SUNDAE: also denoise the model's own sample of its prediction, the
         # kind of input every generation step after the first sees. Its power
@@ -420,8 +421,12 @@ def denoise_step(model, state, noisy, args: SftArgs, scale=1.0):
     if args.unroll:
         powered()
         _mark("power_finish")
-        stats2, loss2 = backward(model.losses(model(own), clean, free))
-        _mark("fwd2+bwd2")
+        logits2 = model(own)
+        _mark("fwd2")
+        terms2 = model.losses(logits2, clean, free)
+        _mark("loss2")
+        stats2, loss2 = backward(terms2)
+        _mark("bwd2")
         stats, loss = {k: v + stats2[k] for k, v in stats.items()}, loss + loss2
     with torch.no_grad():
         typ_pred = model.pick(logits.detach())[0]
@@ -430,6 +435,9 @@ def denoise_step(model, state, noisy, args: SftArgs, scale=1.0):
     if _PROF["steps"] % 300 == 0:
         n = _PROF.pop("steps")
         print("[dbg] ms/step: " + ", ".join(f"{k} {v / n * 1e3:.1f}" for k, v in _PROF.items()), flush=True)
+        import torch._dynamo.utils as _du
+
+        print("[dbg] dynamo frames", dict(_du.counters["frames"]), "| noisy", noisy.dtype, noisy.is_contiguous(), tuple(noisy.shape), noisy._version, "| own", own.dtype, own.is_contiguous(), tuple(own.shape), own._version, flush=True)
         _PROF.clear()
     return loss, stats
 
