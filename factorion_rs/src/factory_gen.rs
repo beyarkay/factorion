@@ -61,6 +61,7 @@ pub enum LessonKind {
     RouteBelts = 32,
     RouteBeltsBus = 33,
     TwoFactories1In = 34,
+    SharedSource1In = 35,
 }
 
 impl LessonKind {
@@ -95,6 +96,7 @@ impl LessonKind {
             32 => Some(LessonKind::RouteBelts),
             33 => Some(LessonKind::RouteBeltsBus),
             34 => Some(LessonKind::TwoFactories1In),
+            35 => Some(LessonKind::SharedSource1In),
             _ => None,
         }
     }
@@ -143,6 +145,7 @@ impl LessonKind {
             LessonKind::IntermediateBelt2In => "INTERMEDIATE_BELT_2IN",
             LessonKind::Mirrored1In => "MIRRORED_1IN",
             LessonKind::TwoFactories1In => "TWO_FACTORIES_1IN",
+            LessonKind::SharedSource1In => "SHARED_SOURCE_1IN",
             LessonKind::Mirrored2In => "MIRRORED_2IN",
             LessonKind::TrialRecipeTreeDepth1 => "TRIAL_RECIPE_TREE_DEPTH_1",
             LessonKind::TrialRecipeTreeDepth2 => "TRIAL_RECIPE_TREE_DEPTH_2",
@@ -188,6 +191,7 @@ pub fn all_lesson_kinds() -> &'static [LessonKind] {
         LessonKind::Splitter1In,
         LessonKind::Mirrored1In,
         LessonKind::TwoFactories1In,
+        LessonKind::SharedSource1In,
         LessonKind::ReachOver2In,
         LessonKind::SharedBelt2In,
         LessonKind::UgWeave2In,
@@ -814,7 +818,8 @@ pub fn build_factory(
         LessonKind::OppositeSides1In => build_factory_1_ingredient(size, &mut rng, false),
         LessonKind::SameSide1In => build_factory_1_ingredient(size, &mut rng, true),
         LessonKind::Splitter1In => build_splitter_1in(size, &mut rng),
-        LessonKind::TwoFactories1In => build_two_rows(size, &mut rng),
+        LessonKind::TwoFactories1In => build_two_rows(size, &mut rng, false),
+        LessonKind::SharedSource1In => build_two_rows(size, &mut rng, true),
         LessonKind::OppositeFeeds2In => build_opposite_feeds_2in(size, &mut rng),
         LessonKind::DirectInsert2In => build_direct_insert_2in(size, &mut rng),
         LessonKind::IntermediateBelt2In => build_intermediate_belt_2in(size, &mut rng),
@@ -2979,7 +2984,7 @@ fn build_splitter_1in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
     None
 }
 
-// ── TWO_FACTORIES_1IN: two products on one grid ─────────────────────────────
+// ── TWO_FACTORIES_1IN / SHARED_SOURCE_1IN: two products on one grid ─────────
 
 /// Slowest sink a two-product reference may have, in items/s: any slower and
 /// a build could out-produce the reference many times over.
@@ -3100,7 +3105,11 @@ fn draw_row(rng: &mut Rng, s: i64, n_asm: i64) -> Row {
 /// grid. Each marker mostly sits beyond the other row from its own, so the
 /// four routes — laid one after another by the UG-aware router — have to
 /// weave around the other factory and tunnel under its belts.
-fn build_two_rows(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
+///
+/// `shared` builds SHARED_SOURCE_1IN instead: both recipes take the same raw
+/// item from ONE source, which feeds a splitter (mostly from behind it) whose
+/// two outputs are routed to the two input lanes.
+fn build_two_rows(size: usize, rng: &mut Rng, shared: bool) -> Option<BuiltFactory> {
     let s = size as i64;
     // Two rows of two machines, 7×6 each, and a tile to route in.
     if s < 14 {
@@ -3115,7 +3124,10 @@ fn build_two_rows(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         count -= 1;
 
         let a = &recipes[rng.choice_index(recipes.len())];
-        let others: Vec<&(Item, Recipe)> = recipes.iter().filter(|b| raw(b) != raw(a)).collect();
+        let others: Vec<&(Item, Recipe)> = recipes
+            .iter()
+            .filter(|b| b.0 != a.0 && (raw(b) == raw(a)) == shared)
+            .collect();
         if others.is_empty() {
             continue;
         }
@@ -3139,66 +3151,113 @@ fn build_two_rows(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
             .flat_map(|&(ax, ay)| all_perim_set(ax, ay, s))
             .collect();
         let centres = [rows[0].centre(), rows[1].centre()];
-
-        // A marker `(cell, facing, port)` for row `i`, three times in four
-        // beyond the other row, turned so its port (the tile a source feeds,
-        // or a `sink` pulls from) is as near `target` as its neighbours allow.
-        // The tile a sink faces stays empty: a sink feeds a belt it points at.
-        let mut draw_marker = |rng: &mut Rng, i: usize, target: Cell, sink: bool| {
+        // Row `i`'s markers go beyond the other row from it.
+        let beyond = |i: usize| {
             let (own, other) = (centres[i], centres[1 - i]);
-            let far = rng.choice_index(4) != 0;
-            let free: Vec<Cell> = available_cells(s, &reserved)
-                .into_iter()
-                .filter(|c| !perim.contains(c))
-                .filter(|c| {
-                    !far || (2 * c.0 - other.0) * (own.0 - other.0)
-                        + (2 * c.1 - other.1) * (own.1 - other.1)
-                        < 0
-                })
-                .collect();
-            if free.is_empty() {
-                return None;
-            }
-            let pos = free[rng.choice_index(free.len())];
-            let mut facings = DIRS;
-            rng.shuffle(&mut facings);
-            let (dir, port, face) = facings
-                .iter()
-                .map(|&f| {
-                    let (dx, dy) = f.delta();
-                    let (ahead, behind) = ((pos.0 + dx, pos.1 + dy), (pos.0 - dx, pos.1 - dy));
-                    if sink {
-                        (f, behind, Some(ahead))
-                    } else {
-                        (f, ahead, None)
-                    }
-                })
-                .filter(|&(_, port, face)| {
-                    in_grid(port, s)
-                        && (port == target || !reserved.contains(&port))
-                        && !face.is_some_and(|c| reserved.contains(&c))
-                })
-                .min_by_key(|&(_, port, _)| manhattan(port, target))?;
-            reserved.extend([pos, port]);
-            reserved.extend(face);
-            Some((pos, dir, port))
+            (other, (own.0 - other.0, own.1 - other.1))
         };
+
+        // The splitter `(tiles, facing, fed input, outputs in row order)`.
+        let splitter = if shared {
+            let (ax, ay) = (rng.randint(0, s - 1), rng.randint(0, s - 1));
+            // Facing whichever way both lane heads lie furthest ahead.
+            let ahead = |d: &Direction| {
+                let (fx, fy) = d.delta();
+                let along = |r: &Row| (r.head.0 .0 - ax) * fx + (r.head.0 .1 - ay) * fy;
+                along(&rows[0]).min(along(&rows[1]))
+            };
+            let Some(dir) = DIRS.into_iter().max_by_key(ahead) else {
+                continue;
+            };
+            let (fx, fy) = dir.delta();
+            let (px, py) = rotate_dir_cw(dir).delta();
+            let tiles = [(ax, ay), (ax + px, ay + py)];
+            let ins = tiles.map(|(x, y)| (x - fx, y - fy));
+            let outs = tiles.map(|(x, y)| (x + fx, y + fy));
+            let cells: Vec<Cell> = tiles.iter().chain(&ins).chain(&outs).copied().collect();
+            if cells
+                .iter()
+                .any(|&c| !in_grid(c, s) || reserved.contains(&c))
+            {
+                continue;
+            }
+            reserved.extend(cells);
+            let outs = pair_nearest([rows[0].head.0, rows[1].head.0], outs);
+            Some((tiles, dir, ins[rng.choice_index(2)], outs))
+        } else {
+            None
+        };
+
+        // A marker `(cell, facing, port)`, three times in four on the far
+        // side of `origin` (doubled) from where `toward` points, turned so
+        // its port (the tile a source feeds, or a `sink` pulls from) is as
+        // near `target` as its neighbours allow. The tile a sink faces stays
+        // empty: a sink feeds a belt it points at.
+        let mut draw_marker =
+            |rng: &mut Rng, (origin, toward): (Cell, Cell), target: Cell, sink: bool| {
+                let far = rng.choice_index(4) != 0;
+                let free: Vec<Cell> = available_cells(s, &reserved)
+                    .into_iter()
+                    .filter(|c| !perim.contains(c))
+                    .filter(|c| {
+                        !far || (2 * c.0 - origin.0) * toward.0 + (2 * c.1 - origin.1) * toward.1
+                            < 0
+                    })
+                    .collect();
+                if free.is_empty() {
+                    return None;
+                }
+                let pos = free[rng.choice_index(free.len())];
+                let mut facings = DIRS;
+                rng.shuffle(&mut facings);
+                let (dir, port, face) = facings
+                    .iter()
+                    .map(|&f| {
+                        let (dx, dy) = f.delta();
+                        let (ahead, behind) = ((pos.0 + dx, pos.1 + dy), (pos.0 - dx, pos.1 - dy));
+                        if sink {
+                            (f, behind, Some(ahead))
+                        } else {
+                            (f, ahead, None)
+                        }
+                    })
+                    .filter(|&(_, port, face)| {
+                        in_grid(port, s)
+                            && (port == target || !reserved.contains(&port))
+                            && !face.is_some_and(|c| reserved.contains(&c))
+                    })
+                    .min_by_key(|&(_, port, _)| manhattan(port, target))?;
+                reserved.extend([pos, port]);
+                reserved.extend(face);
+                Some((pos, dir, port))
+            };
 
         // Every route as `(start, end, end_dir, flow onto start)`.
         let mut segments: Vec<(Cell, Cell, Direction, Direction)> = Vec::new();
         let mut markers: Vec<(Cell, Item, Direction, Item)> = Vec::new();
+        // (source's row or splitter side, the tile it feeds, flow there)
+        let mut feeds: Vec<((Cell, Cell), Cell, Direction)> = Vec::new();
         for (i, row) in rows.iter().enumerate() {
-            let (item_in, item_out) = (raw(made[i]), made[i].1.produces.first().0);
-            let Some(src) = draw_marker(rng, i, row.head.0, false) else {
+            let Some(snk) = draw_marker(rng, beyond(i), row.exit.0, true) else {
                 continue 'attempt;
             };
-            let Some(snk) = draw_marker(rng, i, row.exit.0, true) else {
-                continue 'attempt;
-            };
-            segments.push((src.2, row.head.0, row.head.1, src.1));
             segments.push((row.exit.0, snk.2, snk.1, row.exit.1));
-            markers.push((src.0, Item::Source, src.1, item_in));
-            markers.push((snk.0, Item::Sink, snk.1, item_out));
+            markers.push((snk.0, Item::Sink, snk.1, made[i].1.produces.first().0));
+            match splitter {
+                Some((_, dir, _, outs)) => segments.push((outs[i], row.head.0, row.head.1, dir)),
+                None => feeds.push((beyond(i), row.head.0, row.head.1)),
+            }
+        }
+        if let Some((tiles, dir, feed, _)) = splitter {
+            let at = (2 * tiles[0].0, 2 * tiles[0].1);
+            feeds.push(((at, dir.delta()), feed, dir));
+        }
+        for (i, (side, feed, flow)) in feeds.into_iter().enumerate() {
+            let Some(src) = draw_marker(rng, side, feed, false) else {
+                continue 'attempt;
+            };
+            segments.push((src.2, feed, flow, src.1));
+            markers.push((src.0, Item::Source, src.1, raw(made[i])));
         }
         rng.shuffle(&mut segments);
 
@@ -3248,6 +3307,10 @@ fn build_two_rows(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         }
         for &(pos, ent, dir, item) in &markers {
             place_marker(&mut world, pos, ent, dir, item as i64);
+        }
+        if let Some((tiles, dir, ..)) = splitter {
+            place_splitter(&mut world, &tiles, dir);
+            total_entities += 1;
         }
 
         let Some(poles) = place_poles(&mut world) else {
@@ -6470,46 +6533,65 @@ mod tests {
     }
 
     #[test]
-    fn test_two_factories_1in_smoke() {
+    fn test_two_rows_smoke() {
         // Every build feeds two sinks of different items above the rate floor
-        // with no orphans, the two factories share nothing (erasing either
-        // source starves one sink and leaves the other's rate alone), and
-        // across seeds their belts tunnel.
-        let mut tunnels = 0;
-        for size in [14usize, 18] {
-            for seed in 0..30u64 {
-                let f = build_factory(size, LessonKind::TwoFactories1In, seed, true)
-                    .unwrap_or_else(|| panic!("size={size} seed={seed}: no build"));
-                let (deliveries, unreachable) = calc_throughput(&build_graph(&f.world));
-                assert_eq!(unreachable, 0, "size={size} seed={seed}");
-                assert_eq!(deliveries.len(), 2, "size={size} seed={seed}");
-                assert_ne!(deliveries[0].item, deliveries[1].item);
-                assert!(deliveries.iter().all(|d| d.achieved >= MIN_SINK_RATE));
-                tunnels += count_entity(&f.world, Item::UndergroundBelt);
-                let mut sources = 0;
-                for x in 0..size {
-                    for y in 0..size {
-                        if f.world.entity_at(x, y) != Some(Item::Source) {
-                            continue;
+        // with no orphans, and across seeds its belts tunnel. Two factories
+        // share nothing: erasing either source starves one sink and leaves
+        // the other's rate alone. A shared source feeds both through one
+        // splitter.
+        for (kind, n_sources) in [
+            (LessonKind::TwoFactories1In, 2),
+            (LessonKind::SharedSource1In, 1),
+        ] {
+            let mut tunnels = 0;
+            for size in [15usize, 18] {
+                for seed in 0..30u64 {
+                    let at = format!("{kind:?} size={size} seed={seed}");
+                    let f = build_factory(size, kind, seed, true)
+                        .unwrap_or_else(|| panic!("{at}: no build"));
+                    let (deliveries, unreachable) = calc_throughput(&build_graph(&f.world));
+                    assert_eq!(unreachable, 0, "{at}");
+                    assert_eq!(deliveries.len(), 2, "{at}");
+                    assert_ne!(deliveries[0].item, deliveries[1].item, "{at}");
+                    assert!(
+                        deliveries.iter().all(|d| d.achieved >= MIN_SINK_RATE),
+                        "{at}"
+                    );
+                    tunnels += count_entity(&f.world, Item::UndergroundBelt);
+                    assert_eq!(
+                        count_entity(&f.world, Item::Splitter),
+                        2 * (2 - n_sources),
+                        "{at}"
+                    );
+                    let mut sources = 0;
+                    for x in 0..size {
+                        for y in 0..size {
+                            if f.world.entity_at(x, y) != Some(Item::Source) {
+                                continue;
+                            }
+                            sources += 1;
+                            let mut crippled = f.world.clone();
+                            crippled.set(x, y, Channel::Entities, 0);
+                            let (starved, _) = calc_throughput(&build_graph(&crippled));
+                            let rates = |ds: &[crate::throughput::SinkDelivery]| {
+                                ds.iter().map(|d| d.achieved).collect::<Vec<_>>()
+                            };
+                            let (was, now) = (rates(&deliveries), rates(&starved));
+                            assert!(
+                                if n_sources == 2 {
+                                    now == [0.0, was[1]] || now == [was[0], 0.0]
+                                } else {
+                                    factory_score(&starved) == 0.0
+                                },
+                                "{at}: {was:?} -> {now:?}"
+                            );
                         }
-                        sources += 1;
-                        let mut crippled = f.world.clone();
-                        crippled.set(x, y, Channel::Entities, 0);
-                        let (starved, _) = calc_throughput(&build_graph(&crippled));
-                        let rates = |ds: &[crate::throughput::SinkDelivery]| {
-                            ds.iter().map(|d| d.achieved).collect::<Vec<_>>()
-                        };
-                        let (was, now) = (rates(&deliveries), rates(&starved));
-                        assert!(
-                            now == [0.0, was[1]] || now == [was[0], 0.0],
-                            "size={size} seed={seed}: {was:?} -> {now:?}"
-                        );
                     }
+                    assert_eq!(sources, n_sources, "{at}");
                 }
-                assert_eq!(sources, 2, "size={size} seed={seed}");
             }
+            assert!(tunnels > 0, "{kind:?}");
         }
-        assert!(tunnels > 0);
     }
 
     #[test]

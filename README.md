@@ -128,9 +128,10 @@ pattern:
   `INTERMEDIATE_BELT_2IN` —
   assembling machines, recipe selection, multi-assembler lanes, and
   two-stage (intermediate) crafting
-- `TWO_FACTORIES_1IN` — two factories making different products on one grid,
-  each with its own source and sink, their belts weaving around and
-  tunnelling under each other
+- `TWO_FACTORIES_1IN`, `SHARED_SOURCE_1IN` — two factories making different
+  products on one grid, their belts weaving around and tunnelling under each
+  other: each with its own source and sink, or both fed by one source through
+  a splitter
 - `TRIAL_RECIPE_TREE_DEPTH_1..3` — **trials**: only the source and sink markers
   are placed, there is no reference solution, and they are trained by RL alone
 

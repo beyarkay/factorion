@@ -202,6 +202,7 @@ FULL_FACTORY_KINDS: tuple["LessonKind", ...] = (
     LessonKind.SPLITTER_1IN,
     LessonKind.MIRRORED_1IN,
     LessonKind.TWO_FACTORIES_1IN,
+    LessonKind.SHARED_SOURCE_1IN,
     LessonKind.REACH_OVER_2IN,
     LessonKind.SHARED_BELT_2IN,
     LessonKind.UG_WEAVE_2IN,
