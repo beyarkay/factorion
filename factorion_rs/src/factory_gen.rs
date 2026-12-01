@@ -18,7 +18,7 @@
 use crate::graph::{build_graph, unit_anchors};
 use crate::power::{Outside, PlacedPole, PowerMap};
 use crate::rng::Rng;
-use crate::throughput::{calc_throughput, factory_score};
+use crate::throughput::{calc_throughput, factory_score, power_mean, FACTORY_SCORE_P};
 use crate::types::{all_items, all_recipes, Channel, Direction, Item, Misc, Recipe};
 use crate::world::World;
 use nonempty::NonEmpty;
@@ -62,6 +62,7 @@ pub enum LessonKind {
     RouteBeltsBus = 33,
     TwoFactories1In = 34,
     SharedSource1In = 35,
+    TrialTwoProducts = 36,
 }
 
 impl LessonKind {
@@ -97,6 +98,7 @@ impl LessonKind {
             33 => Some(LessonKind::RouteBeltsBus),
             34 => Some(LessonKind::TwoFactories1In),
             35 => Some(LessonKind::SharedSource1In),
+            36 => Some(LessonKind::TrialTwoProducts),
             _ => None,
         }
     }
@@ -113,6 +115,7 @@ impl LessonKind {
             LessonKind::TrialRecipeTreeDepth1
                 | LessonKind::TrialRecipeTreeDepth2
                 | LessonKind::TrialRecipeTreeDepth3
+                | LessonKind::TrialTwoProducts
         )
     }
 
@@ -150,6 +153,7 @@ impl LessonKind {
             LessonKind::TrialRecipeTreeDepth1 => "TRIAL_RECIPE_TREE_DEPTH_1",
             LessonKind::TrialRecipeTreeDepth2 => "TRIAL_RECIPE_TREE_DEPTH_2",
             LessonKind::TrialRecipeTreeDepth3 => "TRIAL_RECIPE_TREE_DEPTH_3",
+            LessonKind::TrialTwoProducts => "TRIAL_TWO_PRODUCTS",
         }
     }
 
@@ -204,6 +208,7 @@ pub fn all_lesson_kinds() -> &'static [LessonKind] {
         LessonKind::TrialRecipeTreeDepth1,
         LessonKind::TrialRecipeTreeDepth2,
         LessonKind::TrialRecipeTreeDepth3,
+        LessonKind::TrialTwoProducts,
     ]
 }
 
@@ -833,6 +838,7 @@ pub fn build_factory(
         LessonKind::TrialRecipeTreeDepth1 => build_recipe_tree_trial(size, &mut rng, 1),
         LessonKind::TrialRecipeTreeDepth2 => build_recipe_tree_trial(size, &mut rng, 2),
         LessonKind::TrialRecipeTreeDepth3 => build_recipe_tree_trial(size, &mut rng, 3),
+        LessonKind::TrialTwoProducts => build_two_products_trial(size, &mut rng),
     }
 }
 
@@ -5865,53 +5871,13 @@ fn build_recipe_tree_trial(size: usize, rng: &mut Rng, depth: usize) -> Option<B
             continue;
         }
 
-        // Sink first, then one source per frontier item, each on its own
-        // random edge tile with a free inward working cell; both cells are
-        // reserved so markers never sit on (or share) each other's access.
-        let mut occupied: HashSet<Cell> = HashSet::new();
-        // (position, facing, carried item, is_source)
-        let mut markers: Vec<(Cell, Direction, i64, bool)> = Vec::new();
-        let mut ok = true;
-        for (item, is_source) in
-            std::iter::once((sink_item, false)).chain(frontier.iter().map(|&i| (i, true)))
-        {
-            let mut placed = false;
-            for _ in 0..20 {
-                let cell = edge_cells[rng.choice_index(edge_cells.len())];
-                if occupied.contains(&cell) {
-                    continue;
-                }
-                let normals = inward_normals(cell, s);
-                let inward = normals[rng.choice_index(normals.len())];
-                let (dx, dy) = inward.delta();
-                let work = (cell.0 + dx, cell.1 + dy);
-                if occupied.contains(&work) {
-                    continue;
-                }
-                // A source drops onto the cell it faces; a sink pulls from
-                // the cell behind it — so the source faces inward, the sink
-                // outward, both working the same interior neighbour.
-                let dir = if is_source { inward } else { inward.opposite() };
-                occupied.insert(cell);
-                occupied.insert(work);
-                markers.push((cell, dir, item as i64, is_source));
-                placed = true;
-                break;
-            }
-            if !placed {
-                ok = false;
-                break;
-            }
-        }
-        if !ok {
+        // Sink first, then one source per frontier item.
+        let markers: Vec<(Item, bool)> = std::iter::once((sink_item, false))
+            .chain(frontier.iter().map(|&i| (i, true)))
+            .collect();
+        let Some(world) = edge_marker_world(size, rng, &edge_cells, &markers) else {
             continue;
-        }
-
-        let mut world = World::empty(size, size);
-        for &(pos, dir, item_value, is_source) in &markers {
-            let ent = if is_source { Item::Source } else { Item::Sink };
-            place_marker(&mut world, pos, ent, dir, item_value);
-        }
+        };
 
         // Not via finish(): there is no solved world to simulate a reference
         // from — the ceiling is the analytic one computed above. The budget
@@ -5925,6 +5891,118 @@ fn build_recipe_tree_trial(size: usize, rng: &mut Rng, depth: usize) -> Option<B
             total_entities: 0,
             protected_positions: vec![],
             max_throughput,
+        });
+    }
+    None
+}
+
+/// A world of only `markers`, `(item, is_source)`, each on its own random
+/// edge tile with a free inward working cell; both cells are reserved so
+/// markers never sit on (or share) each other's access. `None` when a marker
+/// finds no room.
+fn edge_marker_world(
+    size: usize,
+    rng: &mut Rng,
+    edge_cells: &[Cell],
+    markers: &[(Item, bool)],
+) -> Option<World> {
+    let mut occupied: HashSet<Cell> = HashSet::new();
+    let mut world = World::empty(size, size);
+    for &(item, is_source) in markers {
+        let mut placed = false;
+        for _ in 0..20 {
+            let cell = edge_cells[rng.choice_index(edge_cells.len())];
+            if occupied.contains(&cell) {
+                continue;
+            }
+            let normals = inward_normals(cell, size as i64);
+            let inward = normals[rng.choice_index(normals.len())];
+            let (dx, dy) = inward.delta();
+            let work = (cell.0 + dx, cell.1 + dy);
+            if occupied.contains(&work) {
+                continue;
+            }
+            // A source drops onto the cell it faces; a sink pulls from
+            // the cell behind it — so the source faces inward, the sink
+            // outward, both working the same interior neighbour.
+            let (ent, dir) = if is_source {
+                (Item::Source, inward)
+            } else {
+                (Item::Sink, inward.opposite())
+            };
+            occupied.insert(cell);
+            occupied.insert(work);
+            place_marker(&mut world, cell, ent, dir, item as i64);
+            placed = true;
+            break;
+        }
+        if !placed {
+            return None;
+        }
+    }
+    Some(world)
+}
+
+/// Build a TRIAL_TWO_PRODUCTS trial: two sinks of different craftable items,
+/// neither an ingredient of the other, and one source per distinct direct
+/// ingredient of either — shared when both recipes use it, which one build in
+/// two insists on. Markers sit on the edge as in [`build_recipe_tree_trial`].
+///
+/// `max_throughput` is the engine's score with each sink at its
+/// single-assembler rate.
+fn build_two_products_trial(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
+    let s = size as i64;
+    let products: Vec<(Item, Recipe)> = all_recipes()
+        .into_iter()
+        .filter(|(_, r)| !r.is_smelting())
+        .collect();
+    if s < 2 {
+        return None;
+    }
+    let edge_cells: Vec<Cell> = available_cells(s, &HashSet::new())
+        .into_iter()
+        .filter(|&(x, y)| x == 0 || x == s - 1 || y == 0 || y == s - 1)
+        .collect();
+    let uses = |r: &Recipe, item: Item| r.consumes.iter().any(|&(i, _)| i == item);
+
+    let mut count = (500).max(size * size * 16);
+    while count > 0 {
+        count -= 1;
+
+        let a = &products[rng.choice_index(products.len())];
+        let share = rng.choice_index(2) == 0;
+        let others: Vec<&(Item, Recipe)> = products
+            .iter()
+            .filter(|b| b.0 != a.0 && !uses(&a.1, b.0) && !uses(&b.1, a.0))
+            .filter(|b| !share || b.1.consumes.iter().any(|&(i, _)| uses(&a.1, i)))
+            .collect();
+        if others.is_empty() {
+            continue;
+        }
+        let made = [a, others[rng.choice_index(others.len())]];
+
+        let mut markers: Vec<(Item, bool)> = made.iter().map(|m| (m.0, false)).collect();
+        let mut rates: Vec<f64> = Vec::new();
+        for (item, recipe) in made {
+            rates.push(
+                recipe.produces_rate(*item).filter(|&r| r > 0.0)?
+                    * Item::AssemblingMachine1.flow_rate()
+                    / recipe.crafting_time,
+            );
+            for &(ingredient, _) in recipe.consumes.iter() {
+                if !markers.contains(&(ingredient, true)) {
+                    markers.push((ingredient, true));
+                }
+            }
+        }
+        let Some(world) = edge_marker_world(size, rng, &edge_cells, &markers) else {
+            continue;
+        };
+        return Some(BuiltFactory {
+            world,
+            total_entities: 0,
+            protected_positions: vec![],
+            max_throughput: power_mean(&rates, FACTORY_SCORE_P),
         });
     }
     None
@@ -7012,6 +7090,60 @@ mod tests {
                 assert!(expansion_seen, "{kind:?}: no seed ever expanded the tree");
             }
         }
+    }
+
+    #[test]
+    fn test_two_products_trial_smoke() {
+        // Markers only: two sinks of different items, neither an ingredient
+        // of the other, and exactly one source per distinct ingredient of
+        // either; the ceiling scores both sinks at one assembler's rate; and
+        // across seeds some pairs share an ingredient and some don't.
+        let index = trial_recipes();
+        let mut sharing = 0;
+        for seed in 0..50u64 {
+            let f = build_factory(18, LessonKind::TrialTwoProducts, seed, true)
+                .unwrap_or_else(|| panic!("seed={seed}: no build"));
+            assert_eq!(f.total_entities, 0, "seed={seed}");
+            let (mut sinks, mut sources) = (Vec::new(), Vec::new());
+            for x in 0..18 {
+                for y in 0..18 {
+                    match f.world.entity_at(x, y) {
+                        None => {}
+                        Some(Item::Source) => sources.push(f.world.item_at(x, y).unwrap()),
+                        Some(Item::Sink) => sinks.push(f.world.item_at(x, y).unwrap()),
+                        Some(other) => panic!("seed={seed}: unexpected entity {other:?}"),
+                    }
+                }
+            }
+            assert_eq!(sinks.len(), 2, "seed={seed}");
+            assert_ne!(sinks[0], sinks[1], "seed={seed}");
+            let ingredients: Vec<Item> = sinks
+                .iter()
+                .flat_map(|s| index[s].consumes.iter().map(|&(i, _)| i))
+                .collect();
+            let wanted: HashSet<Item> = ingredients.iter().copied().collect();
+            sharing += usize::from(wanted.len() < ingredients.len());
+            assert_eq!(sources.len(), wanted.len(), "seed={seed}");
+            assert_eq!(
+                sources.into_iter().collect::<HashSet<_>>(),
+                wanted,
+                "seed={seed}"
+            );
+            assert!(sinks.iter().all(|s| !wanted.contains(s)), "seed={seed}");
+            let rates: Vec<f64> = sinks
+                .iter()
+                .map(|&s| {
+                    index[&s].produces_rate(s).unwrap() * Item::AssemblingMachine1.flow_rate()
+                        / index[&s].crafting_time
+                })
+                .collect();
+            assert_eq!(
+                f.max_throughput,
+                power_mean(&rates, FACTORY_SCORE_P),
+                "seed={seed}"
+            );
+        }
+        assert!((20..50).contains(&sharing), "{sharing}/50 pairs share");
     }
 
     #[test]

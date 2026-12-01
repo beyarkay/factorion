@@ -132,7 +132,7 @@ pattern:
   products on one grid, their belts weaving around and tunnelling under each
   other: each with its own source and sink, or both fed by one source through
   a splitter
-- `TRIAL_RECIPE_TREE_DEPTH_1..3` — **trials**: only the source and sink markers
+- `TRIAL_RECIPE_TREE_DEPTH_1..3`, `TRIAL_TWO_PRODUCTS` — **trials**: only the source and sink markers
   are placed, there is no reference solution, and they are trained by RL alone
 
 **Stage 2 — Denoising pretraining (SFT, `sft.py`).** A random fraction of a
