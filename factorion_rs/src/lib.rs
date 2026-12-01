@@ -150,6 +150,44 @@ fn py_route_belts(
     Ok(Some(arr.into_pyarray(py).unbind()))
 }
 
+/// [`py_route_belts`] over each world of a `(B, W, H, C)` batch, the `i`th
+/// with `seeds[i]`, in parallel.
+#[cfg(feature = "pyo3-bindings")]
+#[pyfunction]
+fn py_route_belts_batch(
+    py: Python<'_>,
+    worlds: PyReadonlyArray4<i64>,
+    seeds: Vec<u64>,
+) -> Vec<Option<Py<numpy::PyArray3<i64>>>> {
+    let worlds = worlds.as_array();
+    let (_, w, h, c) = worlds.dim();
+    let worlds: Vec<World> = worlds
+        .outer_iter()
+        .map(|view| World::new(view.iter().copied().collect(), w, h, c))
+        .collect();
+    let routed: Vec<Option<World>> = py.allow_threads(|| {
+        worlds
+            .par_iter()
+            .zip(seeds)
+            .map(|(world, seed)| {
+                let mut world = route::route_belts(world, seed)?;
+                PowerMap::of(&world).write(&mut world);
+                Some(world)
+            })
+            .collect()
+    });
+    routed
+        .into_iter()
+        .map(|world| {
+            let data = world?.into_whc().0;
+            let arr = numpy::ndarray::Array3::from_shape_fn((w, h, c), |(x, y, k)| {
+                data[(x * h + y) * c + k]
+            });
+            Some(arr.into_pyarray(py).unbind())
+        })
+        .collect()
+}
+
 /// Each world of a `(B, W, H, C)` batch without the entities its throughput
 /// doesn't need (see [`prune::prune`]), its power channel refreshed.
 #[cfg(feature = "pyo3-bindings")]
@@ -489,6 +527,7 @@ fn factorion_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_place_poles, m)?)?;
     m.add_function(wrap_pyfunction!(py_prune, m)?)?;
     m.add_function(wrap_pyfunction!(py_route_belts, m)?)?;
+    m.add_function(wrap_pyfunction!(py_route_belts_batch, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_graph, m)?)?;
     m.add_function(wrap_pyfunction!(py_entity_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(py_unit_tiles, m)?)?;
