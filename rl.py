@@ -208,7 +208,9 @@ def train_rl(args: RlArgs):
                 f"iter {it} step {global_step} | {key} {metrics[key]:.3f} "
                 f"trial {metrics.get(f'eval/trial_thput@{args.eval_best_of}', 0.0):.3f}"
             )
-            if metrics[key] > best:
+            # The held-out eval falls as the fixed tasks are overfit; keep the
+            # latest model, which is the one worth looking at.
+            if metrics[key] > best or args.fixed_tasks:
                 best = metrics[key]
                 os.makedirs("artifacts", exist_ok=True)
                 torch.save({"arch": model.arch, "model": model.state_dict()}, ckpt_out)
