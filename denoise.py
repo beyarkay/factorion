@@ -497,6 +497,14 @@ def entity_cost(world_CWH: np.ndarray, cost_scale: float) -> tuple[float, float]
     return cost, 1.0 / (1.0 + cost_scale * cost)
 
 
+def built_tiles(world_CWH) -> int:
+    """Tiles a factory occupies, its markers and walls aside."""
+    w = np.asarray(world_CWH)
+    ent = w[_CH_ENT]
+    fixed = (w[_CH_FOOTPRINT] == _FOOTPRINT_UNAVAILABLE) | (ent == _SOURCE_ENT_ID) | (ent == _SINK_ENT_ID)
+    return int(((ent != _EMPTY_ENT_ID) & ~fixed).sum())
+
+
 def score_world(world_CWH: np.ndarray, max_throughput: float, cost_scale: float) -> dict:
     raw, _ = factorion_rs.simulate_throughput(np.ascontiguousarray(world_CWH.transpose(1, 2, 0)))
     cost, eff = entity_cost(world_CWH, cost_scale)
@@ -506,6 +514,7 @@ def score_world(world_CWH: np.ndarray, max_throughput: float, cost_scale: float)
         # RL's reward: uncapped, discounted by entity cost.
         "score": raw * eff / max_throughput if max_throughput > 0 else 0.0,
         "entity_cost": cost,
+        "tiles": built_tiles(world_CWH),
     }
 
 
@@ -580,8 +589,9 @@ def run_denoise_eval(
     cheaper build, then the lower chain index). Returns `"thput@n"` /
     `"trial_thput@n"` / `"per_kind@n"` for n in 1, 8 (when ≤ best_of) and
     best_of — best-of-n reads the first n chains — plus chain-level
-    convergence and the selected factories' dangling-inserter and unpowered
-    counts.
+    convergence and, of the selected factories, the dangling-inserter and
+    unpowered counts, the mean tiles built, `"tile_eff"` and `"beat_frac"`
+    (the share of lessons out-producing their reference).
     `records` collects one dict (seed, kind, thput, render, ...) per factory.
     """
     from factorion import blank_entities, render_factory
@@ -615,14 +625,18 @@ def run_denoise_eval(
     out: dict = {"converged_frac": n_conv / len(chains), "refine_steps": n_refine_total / len(chains)}
     for n in ns:
         lesson, trial, per_kind = [], [], {}
+        tile_eff, tiles = [], ([], [])  # lesson, trial
         dangling = [0, 0, 0, 0]  # lesson in/out, trial in/out
         unpowered = [0, 0]  # lesson, trial
-        for (s, kind, _), rs in zip(factories, results):
+        for (s, kind, factory), rs in zip(factories, results):
             best = max(rs[:n], key=lambda r: (r["thput"], -r["entity_cost"], -r["chain"]))
             is_trial = LESSON_IS_TRIAL[kind]
             (trial if is_trial else lesson).append(best["thput"])
             per_kind.setdefault(kind.name, []).append(best["thput"])
             if n == best_of:
+                tiles[is_trial].append(best["tiles"])
+                if not is_trial:
+                    tile_eff.append(best["thput"] * built_tiles(factory.world_CWH) / max(best["tiles"], 1))
                 d_in, d_out = count_dangling_inserters(torch.from_numpy(best["world"]))
                 dangling[2 * is_trial] += d_in
                 dangling[2 * is_trial + 1] += d_out
@@ -647,6 +661,11 @@ def run_denoise_eval(
         if n == best_of:
             out["dangling"] = dangling
             out["unpowered"] = unpowered
+            # Throughput per built tile over the reference's: above 1, the
+            # build is denser than the lesson it was scored against.
+            out["tile_eff"] = float(np.mean(tile_eff)) if tile_eff else 0.0
+            out["beat_frac"] = float(np.mean(np.array(lesson) > 1.001)) if lesson else 0.0
+            out["tiles"] = [float(np.mean(t)) if t else 0.0 for t in tiles]
             out["n_trials"] = len(trial)
     if was_training:
         model.train()

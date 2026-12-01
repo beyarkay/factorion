@@ -15,6 +15,7 @@ from denoise import (  # noqa: E402
     STATE_CHANNELS,
     DenoiserUNet,
     TYPES,
+    built_tiles,
     corrupt,
     free_mask,
     generate,
@@ -181,6 +182,11 @@ def test_start_tokens_are_what_the_first_pass_sees():
     assert torch.equal(seen[0][:, 0][mask], solved[:, 0][mask])
 
 
+def test_built_tiles_counts_only_what_was_built():
+    factory = _factory(size=15, kind=LessonKind.MOVE_ONE_ITEM, seed=0)
+    assert built_tiles(blank_entities(factory)[0].numpy()) == 0 < built_tiles(factory.world_CWH)
+
+
 def test_eval_pools_trials_apart_and_records_each_factory():
     kinds = [LessonKind.MOVE_ONE_ITEM, LessonKind.TRIAL_RECIPE_TREE_DEPTH_1]
     factories = [(s, k, _factory(size=15, kind=k, seed=s)) for k in kinds for s in range(2)]
@@ -192,6 +198,7 @@ def test_eval_pools_trials_apart_and_records_each_factory():
     assert set(out) >= {"thput@1", "thput@3", "trial_thput@3", "per_kind@3", "converged_frac"}
     assert out["n_trials"] == 2
     assert len(out["unpowered"]) == 2 and all("unpowered" in r for r in records)
+    assert len(out["tiles"]) == 2 and out["tile_eff"] >= 0 and 0 <= out["beat_frac"] <= 1
     assert set(out["per_kind@3"]) == {k.name for k in kinds}
     assert out["thput@3"] >= out["thput@1"]
     assert [(r["seed"], r["kind"]) for r in records] == [(s, k.name) for s, k, _ in factories]
