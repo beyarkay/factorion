@@ -223,7 +223,7 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 | [#536](https://github.com/beyarkay/factorion/pull/536) | ✅ | Denoiser width 160 (19.7M params) on #528's data: `val/thput@8` +0.043 / +0.030 / +0.044 / +0.044 over width 128 at 2–5M (0.937 vs 0.893), trials 0.454 vs 0.339, `INTERMEDIATE_BELT_2IN` 0.598 vs 0.406; 8% slower |
 | [#537](https://github.com/beyarkay/factorion/pull/537) | ❌ | RAFT from #532's checkpoint with 25% packed and 15% wrapped tasks, up to three reference tiles walled so the outline no longer fits: killed at 3.3M by its rule, behind its control ([#538](https://github.com/beyarkay/factorion/pull/538)) on `eval/pack/active@8` at every eval (−0.042 to −0.006) and better on nothing |
 | [#540](https://github.com/beyarkay/factorion/pull/540) | ⏳ | RAFT where packed grids (2–4 factories) are built from their markers on the whole grid, no outline (35% of lessons); `eval/pack_open` starts at 0.361 (`active` 0.060) |
-| [#541](https://github.com/beyarkay/factorion/pull/541) | ⏳ | #540 with training builds generated at 24 ancestral steps instead of 8, equal compute (a third as many iterations), eval at 8 |
+| [#541](https://github.com/beyarkay/factorion/pull/541) | ❌ | #540 with training builds generated at 24 ancestral steps instead of 8, equal compute (a third as many iterations), eval at 8: killed at 2.5M, open-grid packed `thput@8` 0.491 vs 0.630; alike per update, so the extra steps don't pay for the updates they cost |
 | [#539](https://github.com/beyarkay/factorion/pull/539) | ⏳ | #532 + #534 + #535 data in one stream at width 160, 5M samples: the base for the next RL round |
 
 ### Engine & game mechanics
