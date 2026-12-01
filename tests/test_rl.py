@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 
+import numpy as np
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -69,6 +70,14 @@ def test_packed_and_wrapped_tasks_join_the_stream_in_their_own_pools():
         if pool == "pack_":
             assert (task.world_CWH[Channel.ENTITIES.value] == str2ent("sink").value).sum() >= 2
             assert bool((task.world_CWH[Channel.FOOTPRINT.value] != 0).all())
+
+
+def test_box_area_spans_only_what_was_built():
+    world = np.zeros((6, 10, 10), dtype=np.int64)
+    world[Channel.FOOTPRINT.value] = 1
+    world[Channel.ENTITIES.value, 0, 0] = str2ent("source").value
+    world[Channel.ENTITIES.value, 2, 3] = world[Channel.ENTITIES.value, 4, 7] = str2ent("transport_belt").value
+    assert rl._box_area(world) == 3 * 5
 
 
 def test_rl_trains_a_denoiser_checkpoint(tmp_path):

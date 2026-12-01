@@ -145,6 +145,10 @@ class RlArgs(SharedArgs):
     tile_cost_scale: float = 0.01
     """strength of the multiplicative discount on the reward per tile built:
     of two builds with one throughput, the smaller wins"""
+    box_cost_scale: float = 0.003
+    """strength of the multiplicative discount on the reward per tile of the
+    bounding box around what a build placed: of two builds with one
+    throughput, the more compact wins"""
     repair_power: bool = True
     """power every build's unpowered machines (`denoise.repower`) before it is
     scored, so a best build teaches where its poles go"""

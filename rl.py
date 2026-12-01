@@ -27,7 +27,7 @@ import tqdm
 import tyro
 
 from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, repower, score_world, world_to_state
-from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Channel, Factory, LessonKind, blank_entities
+from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Channel, Factory, LessonKind, blank_entities, str2ent
 from sft import (
     assert_device_ok,
     boxed_factory,
@@ -51,6 +51,8 @@ from training_config import RlArgs, SftArgs, wsd_multiplier
 # seeds at 2**32 - 1, so a run gets 10M seeds and run seeds up to 229.
 _TRAIN_SEED_BASE = 2_000_000_000
 _CH_FOOTPRINT = Channel.FOOTPRINT.value
+_CH_ENT = Channel.ENTITIES.value
+_MARKERS = [str2ent("source").value, str2ent("sink").value]
 # Builds per batched forward: bounds memory only.
 _CHUNK = 256
 
@@ -103,6 +105,17 @@ def _factories(args: RlArgs) -> Iterator[tuple[Optional[LessonKind], Factory, Fa
         yield kind, factory, task, pool
 
 
+def _box_area(world_CWH: np.ndarray) -> int:
+    """Area of the bounding box around what a build placed (markers and walls
+    aside)."""
+    ent = world_CWH[_CH_ENT]
+    built = (ent != 0) & (world_CWH[_CH_FOOTPRINT] != 0) & ~np.isin(ent, _MARKERS)
+    if not built.any():
+        return 0
+    xs, ys = np.nonzero(built)
+    return int((xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1))
+
+
 def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     """`group_size` builds of each (kind, factory, task) in `batch`, their
     scores, and the training targets: each task's best build (none when all
@@ -122,8 +135,9 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     if args.repair_power:
         worlds = [repower(w) for w in worlds]
     scores = [score_world(w, batch[i // G][2].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
-    for s in scores:
-        s["score"] /= 1 + args.tile_cost_scale * s["tiles"]
+    for s, w in zip(scores, worlds):
+        s["box"] = _box_area(w)
+        s["score"] /= (1 + args.tile_cost_scale * s["tiles"]) * (1 + args.box_cost_scale * s["box"])
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
     picks = [f * G + int(r.argmax()) for f, r in enumerate(reward) if r.max() > r.min()]
     best = [world_to_state(worlds[i]) for i in picks]
@@ -176,6 +190,7 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
             p.setdefault("reward", []).extend(s["score"] for s in group)
             p.setdefault("entity_cost", []).extend(s["entity_cost"] for s in group)
             p.setdefault("tiles", []).extend(s["tiles"] for s in group)
+            p.setdefault("box", []).extend(s["box"] for s in group)
     for pool, p in pools.items():
         out |= {f"rollout/{pool}{k}": float(np.mean(v)) for k, v in p.items()}
     out["rollout/diversity"] = roll["diversity"]
