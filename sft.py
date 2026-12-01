@@ -534,12 +534,15 @@ def generation_metrics(model, factories, args: SftArgs, device, records=None) ->
         f"val/tile_eff@{N}": roll["tile_eff"],
         f"val/beat_frac@{N}": roll["beat_frac"],
         f"val/tiles@{N}": roll["tiles"][0],
+        f"val/active@{N}": roll["active"][0],
+        f"val/useful@{N}": roll["useful"],
     }
     if roll["n_trials"]:
         out[f"val/trial_inserters_no_input@{N}"] = roll["dangling"][2]
         out[f"val/trial_inserters_no_output@{N}"] = roll["dangling"][3]
         out[f"val/trial_unpowered@{N}"] = roll["unpowered"][1]
         out[f"val/trial_tiles@{N}"] = roll["tiles"][1]
+        out[f"val/trial_active@{N}"] = roll["active"][1]
     for key, v in roll.items():
         if key.startswith("thput@"):
             out[f"val/{key}"] = v

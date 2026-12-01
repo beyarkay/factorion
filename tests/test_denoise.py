@@ -210,6 +210,7 @@ def test_eval_pools_trials_apart_and_records_each_factory():
     assert out["n_trials"] == 2
     assert len(out["unpowered"]) == 2 and all("unpowered" in r for r in records)
     assert len(out["tiles"]) == 2 and out["tile_eff"] >= 0 and 0 <= out["beat_frac"] <= 1
+    assert all(0 <= a <= 1 for a in out["active"]) and 0 <= out["useful"] <= 1
     assert set(out["per_kind@3"]) == {k.name for k in kinds}
     assert out["thput@3"] >= out["thput@1"]
     assert [(r["seed"], r["kind"]) for r in records] == [(s, k.name) for s, k, _ in factories]
