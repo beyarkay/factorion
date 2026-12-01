@@ -125,6 +125,10 @@ class RlArgs(SharedArgs):
     """fraction of lessons built with less room than their reference used
     (`sft.squeezed`: 0-3 rows taken off its bounding box, 0-6 of its tiles
     walled), still scored against the reference's rate"""
+    ema_decay: float = 0.95
+    """per-iteration decay of the weight EMA that is evaluated and
+    checkpointed: the raw weights' eval swings by several points between
+    neighbouring iterations"""
     eval_every: int = 50
     """run the held-out generation eval every N iterations (and on the last)"""
     amp: bool = True
