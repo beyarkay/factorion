@@ -406,10 +406,10 @@ impl FactoryEntity for AssemblingMachine {
                     None => continue,
                 };
 
-                // Only inserter-like entities can interact with assembling
-                // machines. The Source and Sink markers count too: they insert
-                // into / pull from the assembler exactly like a plain inserter.
-                if !matches!(other_entity, Item::Inserter | Item::Source | Item::Sink) {
+                // Only inserters interact with assembling machines. A source or
+                // sink marker is a belt in the game, and a belt beside a
+                // machine does nothing.
+                if other_entity != Item::Inserter {
                     continue;
                 }
 
@@ -1398,6 +1398,21 @@ mod tests {
         let edges = asm.connections((1, 1), Direction::None, &w);
 
         assert_eq!(edges.len(), 2);
+    }
+
+    #[test]
+    fn test_markers_beside_an_assembler_do_not_connect() {
+        let mut w = World::empty(5, 3);
+        let recipe = Some(Item::ElectronicCircuit);
+        w.place(1, 0, Item::AssemblingMachine1, Direction::None, recipe);
+        w.place(0, 1, Item::Source, Direction::East, Some(Item::IronPlate));
+        w.place(4, 1, Item::Sink, Direction::East, recipe);
+
+        let asm = AssemblingMachine {
+            kind: Item::AssemblingMachine1,
+            recipe_item: recipe,
+        };
+        assert!(asm.connections((1, 0), Direction::None, &w).is_empty());
     }
 
     #[test]
