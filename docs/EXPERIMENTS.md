@@ -141,8 +141,10 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 | [#522](https://github.com/beyarkay/factorion/pull/522) | ⏳ | RAFT replays a 16k FIFO archive of best builds ≥ 0.9 of their reference: `eval/thput@8` 1.063 vs control 1.023, `@1` 0.608 vs 0.583 (5M steps, EMA eval, one seed) |
 | [#523](https://github.com/beyarkay/factorion/pull/523) | ⏳ | RAFT with the room randomised (30% squeezed, 30% whole grid, 40% as generated): open-field `thput@8` 1.04→1.16, two rows less 0.69→0.71, three tiles walled 0.63→0.64, ordinary eval equal to control |
 | [#525](https://github.com/beyarkay/factorion/pull/525) | ⏳ | RAFT powers each build's unpowered machines before scoring (`denoise.repower`): `eval/unpowered@8` 1134 vs 1531, `eval/thput@8` 1.066 vs 1.023; offline the same repair is worth `thput@1` 0.47→0.58 on the base |
-| [#526](https://github.com/beyarkay/factorion/pull/526) | ⏳ | Room + archive + tile cost + power repair together: best arm of its round on every axis at 3.3M steps (`thput@8` 1.071, `@1` 0.62, unpowered 851, open 1.25, tiles 126) |
-| [#527](https://github.com/beyarkay/factorion/pull/527) | ⏳ | RAFT builds depth-2 trials as two single-stage tasks either side of a cut and joins them (`stitch.decompose`): offline 5 of 30 cuttable trials yield a working two-stage factory where direct best-of-32 yields 2, with intermediates no lesson shows |
+| [#526](https://github.com/beyarkay/factorion/pull/526) | ⏳ | Room + archive + tile cost + power repair together, 5M steps, one seed: from the 5M base `eval/thput@8` 0.961→1.086 (plain RAFT 1.023), `@1` 0.639, unpowered 914, open 1.23; from the 10M base 1.024→1.151 (plain 1.121), `@1` 0.712 vs 0.660, unpowered 744 vs 1480. Depth-2 trials and the `active` share (0.30→0.32) don't move |
+| [#527](https://github.com/beyarkay/factorion/pull/527) | ❌ | RAFT builds depth-2 trials as two single-stage tasks either side of a cut and joins them (`stitch.decompose`): offline 5 of 30 cuttable trials yield a working two-stage factory where direct best-of-32 yields 2, but training toward them leaves the depth-2 eval where it started (0.010 and 0.016 after 5M steps, base 0.016) and lesson metrics below #525's |
+| [#529](https://github.com/beyarkay/factorion/pull/529) | ❌ | #526's recipe plus #527's stitching: `eval/thput@8` 1.040 vs 1.086 without it, depth-2 trial 0.031 vs 0.060 |
+| [#533](https://github.com/beyarkay/factorion/pull/533) | ⏳ | RAFT prunes every training target (best builds and references) of the entities its throughput doesn't need (`factorion_rs.py_prune`) |
 
 ### Reward
 
@@ -213,7 +215,11 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 | [#457](https://github.com/beyarkay/factorion/pull/457) | ⏳ | Hold MEMORISE out of SFT stream: FACTORY builds packed rows more but 1-seed val/thput 0.557 vs 0.828 (MEMORISE collapses) |
 | [#459](https://github.com/beyarkay/factorion/pull/459) | ⏳ | HACK: SFT on FACTORY_1/2 only: 100M val/thput 0.899, FACTORY_1 0.989, FACTORY_2 0.785; not for merge |
 | [#461](https://github.com/beyarkay/factorion/pull/461) | ⏳ | 13 full-factory lessons (1-4 ingredients) replace MEMORISE/belt lessons in training: 100M SFT val/thput 0.196, OPPOSITE_SIDES_1IN ~0.9, rest low |
-| [#528](https://github.com/beyarkay/factorion/pull/528) | ⏳ | Two-stage lessons draw 115 (product, intermediate) pairs instead of 17 (79 of the 124 products a depth-2 trial can ask for) via shared two-lane belts; 74 of 80 new references within 10% of headless Factorio |
+| [#528](https://github.com/beyarkay/factorion/pull/528) | ⏳ | Two-stage lessons draw 115 (product, intermediate) pairs instead of 17 (79 of the 124 products a depth-2 trial can ask for) via shared two-lane belts; 74 of 80 new references within 10% of headless Factorio. 5M-sample SFT: not learned (`DIRECT_INSERT_2IN` 0.70→0.28, `INTERMEDIATE_BELT_2IN` 1.04→0.41, `val/thput@8` 0.966→0.893) and depth-2 trials unmoved (0.009): chains are memorised pair by pair |
+| [#531](https://github.com/beyarkay/factorion/pull/531) | ❌ | Item embeddings mixed over two hops of the recipe graph plus a dot-product recipe head, on #528's data: behind plain embeddings at every eval (`val/thput@8` 0.823 vs 0.893 at 5M, two-stage lessons 0.22/0.24 vs 0.28/0.41, depth-2 trial 0) |
+| [#532](https://github.com/beyarkay/factorion/pull/532) | ⏳ | SFT stream with 10% lessons pruned and buildable only on their own tiles (`wrapped`) and 30% two to four lessons packed on one grid (`packed_factory`); zero-shot the 5M base scores `thput@8` 0.65 / 0.32 on held-out ones, with 0.60 / 0.12 of buildable tiles needed |
+| [#534](https://github.com/beyarkay/factorion/pull/534) | ⏳ | Lessons with two products on one grid: `TWO_FACTORIES_1IN` (82% with a tunnel under the other factory), `SHARED_SOURCE_1IN`, `SHARED_INTERMEDIATE_2OUT`, and the markers-only `TRIAL_TWO_PRODUCTS`; 200/200 seeds build at 18 and 24, per-sink parity medians 1.00–1.01 |
+| [#535](https://github.com/beyarkay/factorion/pull/535) | ⏳ | `RECIPE_TREE_DEPTH_2/3/4`: solved lessons drawn by the recipe-tree trials' own code (a lesson blanked to its markers is a trial instance); builds 97% / 90% / 64% of sampled trial trees at 18×18 |
 
 ### Engine & game mechanics
 
@@ -293,7 +299,7 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 | [#407](https://github.com/beyarkay/factorion/pull/407) | ✅ | CI reports use end-of-run means (last 2% of points) not run summary max/last point; e.g. 0.978 summary vs 0.937 real |
 | [#433](https://github.com/beyarkay/factorion/pull/433) | ❌ | Log structural inserter failures via Rust graph: SFT 5M val +0.025 but runtime 38m->54m, not worth merging; replaced by #451 |
 | [#451](https://github.com/beyarkay/factorion/pull/451) | ✅ | Log dangling-inserter counts (no input/no output) from greedy eval; 20M SFT shows 20/19 all in MEMORISE |
-| [#511](https://github.com/beyarkay/factorion/pull/511) | ⏳ | 18×18 harness: density metrics in the generation eval (`tiles`, `tile_eff`, `beat_frac`), `rollout/diversity` (0.34–0.39 start to end of every RAFT run: no collapse), EMA eval for RAFT (raw weights swung ±0.05–0.15 between evals) |
+| [#511](https://github.com/beyarkay/factorion/pull/511) | ⏳ | 18×18 harness: density metrics in the generation eval (`tiles`, `tile_eff`, `beat_frac`), `rollout/diversity` (0.34–0.39 start to end of every RAFT run: no collapse), EMA eval for RAFT (raw weights swung ±0.05–0.15 between evals), and `active@N`/`useful@N` via `factorion_rs.py_prune`: of the buildable tiles, the share a build's throughput needs is 0.38 for the lesson references (best 0.86) and 0.30 for the 5M base's best-of-8 builds, a third of whose tiles are dead weight |
 
 ### Speed
 
