@@ -219,7 +219,15 @@ FULL_FACTORY_KINDS: tuple["LessonKind", ...] = (
 # sizes the full-factory kinds don't fit, and an env var reaches the SFT
 # loader's forkserver workers where a monkeypatch would not.
 TRAINING_KINDS: tuple["LessonKind", ...] = (
-    tuple(LessonKind) if os.environ.get("FACTORION_TRAIN_ALL_KINDS") else FULL_FACTORY_KINDS
+    tuple(LessonKind)
+    if os.environ.get("FACTORION_TRAIN_ALL_KINDS")
+    else tuple(
+        LessonKind[k]
+        for k in (
+            "RECIPE_TREE_DEPTH_2", "RECIPE_TREE_DEPTH_3", "DIRECT_INSERT_2IN", "INTERMEDIATE_BELT_2IN",
+            "TRIAL_RECIPE_TREE_DEPTH_2",
+        )
+    )
 )
 
 
