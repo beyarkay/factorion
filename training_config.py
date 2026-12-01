@@ -151,6 +151,9 @@ class SftArgs(SharedArgs):
     noise_one_frac: float = 0.1
     """fraction of examples that are pure noise (level 1), where generation
     starts; the rest are uniform in [0, 1]"""
+    route_noise_frac: float = 0.3
+    """fraction of examples whose machines, inserters and poles stay clean
+    while everything else is noised (`sft.corrupt_states`)"""
     unroll: bool = True
     """also train on the model's own sampled prediction (SUNDAE's unrolled
     denoising), the input every generation step after the first sees"""

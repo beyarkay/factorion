@@ -56,6 +56,7 @@ from factorion import (
     count_unpowered,
     refresh_power,
     refresh_power_async,
+    str2ent,
 )
 
 from training_config import RlArgs, SftArgs, wsd_multiplier
@@ -369,12 +370,31 @@ def noise_prior_from(states: torch.Tensor) -> torch.Tensor:
     return 0.95 * freq / freq.sum() + 0.05 / N_TYPES
 
 
+# Kept clean in a route-noised example: what a route connects.
+_ROUTE_ENDS = torch.tensor(
+    [
+        str2ent(n).value
+        for n in (
+            "assembling_machine_1", "inserter", "long_handed_inserter",
+            "small_electric_pole", "medium_electric_pole", "big_electric_pole", "substation",
+        )
+    ]
+)
+
+
 def corrupt_states(state, args: SftArgs, prior):
     """`state` with each example's free tiles resampled from `prior` at its own
-    `noise_levels`."""
+    `noise_levels`. In `route_noise_frac` of the examples the machines,
+    inserters and poles stay clean and only the rest is noised: generation
+    fails at exactly that state (machines and taps placed, routes missing),
+    and uniform per-tile noise almost never shows it."""
     free = free_mask(state)
-    t = noise_levels(state.shape[0], args, state.device)
-    return tokens_to_state(state, free, *corrupt(state_to_tokens(state), free, t, prior))
+    B = state.shape[0]
+    t = noise_levels(B, args, state.device)
+    routes = torch.rand(B, device=state.device) < args.route_noise_frac
+    ends = torch.isin(state[:, Channel.ENTITIES.value].long(), _ROUTE_ENDS.to(state.device))
+    noised = free & ~(ends & routes.view(-1, 1, 1))
+    return tokens_to_state(state, free, *corrupt(state_to_tokens(state), noised, t, prior))
 
 
 def denoise_step(model, state, noisy, args: SftArgs, scale=1.0):

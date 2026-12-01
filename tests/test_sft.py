@@ -16,6 +16,7 @@ os.environ["WANDB_DISABLED"] = "true"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from helpers import TINY, rs_throughput
+import sft  # noqa: E402
 from denoise import DenoiserUNet, free_mask, load_denoiser, state_to_tokens, tokens_to_state
 from factorion import Channel, LessonKind, refresh_power
 from sft import (
@@ -87,6 +88,16 @@ class TestDenoiseStep:
             powered = noisy.long().clone()
             refresh_power(powered)
             assert torch.equal(powered, noisy.long())
+
+    def test_route_noise_keeps_machines_inserters_and_poles(self):
+        states = torch.stack(list(itertools.islice(_iter_factories(15, 1, 0, 1), 8))).long()
+        prior = noise_prior_from(states)
+        args = SftArgs(route_noise_frac=1.0, noise_zero_frac=0.0, noise_one_frac=1.0)
+        noisy = corrupt_states(states, args, prior)
+        ent, after = states[:, Channel.ENTITIES.value], noisy[:, Channel.ENTITIES.value]
+        ends = torch.isin(ent, sft._ROUTE_ENDS)
+        assert ends.any() and torch.equal(after[ends], ent[ends])
+        assert (after[~ends & free_mask(states)] != ent[~ends & free_mask(states)]).any()
 
     def test_backpropagates_both_passes_as_one_averaged_loss(self):
         args = SftArgs()
