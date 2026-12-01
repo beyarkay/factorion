@@ -18,20 +18,21 @@ REPO = os.path.join(os.path.dirname(__file__), "..")
 
 
 def test_trains_toward_each_factorys_best_build(monkeypatch):
-    """A factory's best build is a target; a factory whose builds tie has none."""
-    scores, worlds = iter([0.1, 0.5, 0.2, 0.3, 0.3, 0.3]), []
+    """A factory's best build is a target, the smaller of two that score alike."""
+    scores, tiles, worlds = iter([0.1, 0.5, 0.2, 0.3, 0.3, 0.3]), iter([0, 0, 0, 5, 2, 9]), []
 
     def fake_score(world, *_):
         worlds.append(world)
-        return {"score": next(scores), "thput": 0.0, "entity_cost": 0.0}
+        return {"score": next(scores), "thput": 0.0, "entity_cost": 0.0, "tiles": next(tiles)}
 
     monkeypatch.setattr(rl, "score_world", fake_score)
     model = DenoiserUNet(**TINY)
     args = RlArgs(groups=2, group_size=3)
     stream = _factories(args)
     roll = rollout(model, [next(stream), next(stream)], args, SftArgs(gen_steps=2, gen_refine=1), None)
-    assert roll["best"].shape[0] == 1 and 0 < roll["diversity"] <= 1
-    assert torch.equal(roll["best"][0].cpu(), torch.as_tensor(world_to_state(worlds[1])))
+    assert roll["best"].shape[0] == 2 and 0 < roll["diversity"] <= 1
+    for target, world in zip(roll["best"], (worlds[1], worlds[4])):
+        assert torch.equal(target.cpu(), torch.as_tensor(world_to_state(world)))
     assert len(roll["keep"]) == 0  # the fake builds deliver nothing
     stats = update(model, torch.optim.Adam(model.parameters(), lr=1e-3), roll, args, SftArgs(), replay=roll["best"])
     assert stats["losses/raft"] > 0 and stats["losses/archive"] > 0

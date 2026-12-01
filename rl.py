@@ -54,7 +54,7 @@ _CHUNK = 256
 def _signature(args: RlArgs) -> str:
     return (
         f"raft-s{args.size}-lr{args.lr:g}-g{args.groups}x{args.group_size}"
-        f"-t{args.temperature:g}-sft{args.sft_coef:g}-arch{args.archive_coef:g}"
+        f"-t{args.temperature:g}-sft{args.sft_coef:g}-arch{args.archive_coef:g}-tile{args.tile_cost_scale:g}"
         f"-from{os.path.basename(str(args.start_from)).removesuffix('.pt')}-seed{args.seed}"
     )
 
@@ -99,6 +99,8 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
         legalize(cond_np[i], typ[i], rec[i], part[i], conf[i]) for i in range(len(cond))
     ]
     scores = [score_world(w, batch[i // G][2].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
+    for s in scores:
+        s["score"] /= 1 + args.tile_cost_scale * s["tiles"]
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
     picks = [f * G + int(r.argmax()) for f, r in enumerate(reward) if r.max() > r.min()]
     best = [world_to_state(worlds[i]) for i in picks]
@@ -152,6 +154,7 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
             p.setdefault(f"thput@{G}", []).append(max(thput))
             p.setdefault("reward", []).extend(s["score"] for s in group)
             p.setdefault("entity_cost", []).extend(s["entity_cost"] for s in group)
+            p.setdefault("tiles", []).extend(s["tiles"] for s in group)
     for pool, p in pools.items():
         out |= {f"rollout/{pool}{k}": float(np.mean(v)) for k, v in p.items()}
     out["rollout/diversity"] = roll["diversity"]
