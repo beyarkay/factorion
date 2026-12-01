@@ -54,7 +54,7 @@ _CHUNK = 256
 def _signature(args: RlArgs) -> str:
     return (
         f"raft-s{args.size}-lr{args.lr:g}-g{args.groups}x{args.group_size}"
-        f"-t{args.temperature:g}-sft{args.sft_coef:g}"
+        f"-t{args.temperature:g}-sft{args.sft_coef:g}-arch{args.archive_coef:g}"
         f"-from{os.path.basename(str(args.start_from)).removesuffix('.pt')}-seed{args.seed}"
     )
 
@@ -100,7 +100,9 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     ]
     scores = [score_world(w, batch[i // G][2].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
-    best = [world_to_state(worlds[f * G + int(r.argmax())]) for f, r in enumerate(reward) if r.max() > r.min()]
+    picks = [f * G + int(r.argmax()) for f, r in enumerate(reward) if r.max() > r.min()]
+    best = [world_to_state(worlds[i]) for i in picks]
+    keep = [b for b, i in zip(best, picks) if scores[i]["thput"] >= args.archive_min_thput]
     refs = [world_to_state(f.world_CWH) for kind, f, _ in batch if not LESSON_IS_TRIAL[kind]]
     targets = {k: torch.as_tensor(np.stack(xs)).to(device) if xs else None for k, xs in (("best", best), ("refs", refs))}
     # How unlike each other a factory's builds are: the share of its free
@@ -109,16 +111,21 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     grouped = typ.reshape(free.shape)
     differ = (grouped != np.roll(grouped, 1, axis=1)) & free
     diversity = float(differ.sum() / max(free.sum(), 1))
-    return {"scores": scores, "diversity": diversity, **targets}
+    return {"scores": scores, "diversity": diversity, "keep": keep, **targets}
 
 
-def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs) -> dict:
+def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs, replay=None) -> dict:
     """One optimizer step of SFT's denoising loss toward the best builds, plus
-    `sft_coef` times it toward the lesson references."""
+    `sft_coef` times it toward the lesson references and `archive_coef` times
+    it toward `replay`, a batch of archived best builds."""
     stats: dict[str, float] = {}
     model.train()
     optimizer.zero_grad(set_to_none=True)
-    for key, coef, targets in (("losses/raft", 1.0, roll["best"]), ("losses/sft", args.sft_coef, roll["refs"])):
+    for key, coef, targets in (
+        ("losses/raft", 1.0, roll["best"]),
+        ("losses/sft", args.sft_coef, roll["refs"]),
+        ("losses/archive", args.archive_coef, replay),
+    ):
         if targets is None:
             continue
         for t in targets.long().split(_CHUNK):
@@ -203,6 +210,7 @@ def train_rl(args: RlArgs):
     ckpt_out = f"artifacts/{run_name}.pt"
     best, uploaded, pending = -1.0, None, False
     stream = _factories(args)
+    archive: list[np.ndarray] = []
     generator = torch.Generator(device=device).manual_seed(args.seed)
     global_step = 0
     for it in tqdm.trange(0, num_iterations + 1):
@@ -214,9 +222,14 @@ def train_rl(args: RlArgs):
             batch = [next(stream) for _ in range(args.groups)]
             roll = rollout(model, batch, args, gen, generator)
             t1 = time.time()
-            metrics |= update(model, optimizer, roll, args, gen)
+            replay = None
+            if archive:
+                replay = torch.as_tensor(np.stack(random.sample(archive, min(args.groups, len(archive))))).to(device)
+            metrics |= update(model, optimizer, roll, args, gen, replay)
             with torch.no_grad():
                 torch._foreach_lerp_(list(ema.parameters()), list(model.parameters()), 1 - args.ema_decay)
+            archive = (archive + roll["keep"])[-args.archive_size :] if args.archive_size else []
+            metrics["rollout/archive_size"] = len(archive)
             t2 = time.time()
             global_step += steps_per_iter
             metrics |= rollout_metrics(batch, roll, G)

@@ -128,6 +128,14 @@ class RlArgs(SharedArgs):
     open_frac: float = 0.3
     """fraction of lessons built with the whole grid buildable (`sft.opened`):
     out-producing the reference there takes more machines than it has"""
+    archive_size: int = 16384
+    """best builds kept for replay, oldest dropped first (0 = none): a build
+    that matches its reference is otherwise trained toward once and lost"""
+    archive_min_thput: float = 0.9
+    """throughput a best build needs, as a fraction of its reference's, to
+    enter the archive"""
+    archive_coef: float = 0.5
+    """weight of the denoising loss on a batch of `groups` archived builds"""
     ema_decay: float = 0.95
     """per-iteration decay of the weight EMA that is evaluated and
     checkpointed: the raw weights' eval swings by several points between
