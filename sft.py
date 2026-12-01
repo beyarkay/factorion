@@ -421,12 +421,15 @@ def denoise_step(model, state, noisy, args: SftArgs, scale=1.0):
     if args.unroll:
         powered()
         _mark("power_finish")
-        logits2 = model(own)
-        _mark("fwd2")
+        _v = ("own", "noisycopy", "owncopy")[_PROF["steps"] % 3]
+        x2 = own if _v == "own" else noisy.clone() if _v == "noisycopy" else own.clone()
+        _mark("clone")
+        logits2 = model(x2)
+        _mark(f"fwd2[{_v}]x3")
         terms2 = model.losses(logits2, clean, free)
         _mark("loss2")
         stats2, loss2 = backward(terms2)
-        _mark("bwd2")
+        _mark(f"bwd2[{_v}]x3")
         stats, loss = {k: v + stats2[k] for k, v in stats.items()}, loss + loss2
     with torch.no_grad():
         typ_pred = model.pick(logits.detach())[0]
