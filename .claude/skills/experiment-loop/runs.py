@@ -165,7 +165,11 @@ def check(_a) -> None:
     for e in reg["runs"]:
         if e["status"] != "running":
             continue
-        state, rows = _history(api, e["run"], [e["metric"]])
+        try:
+            state, rows = _history(api, e["run"], [e["metric"]])
+        except wandb.errors.CommError:
+            print(f"#{e['pr']} {e['run']} [{e['family']}] not in W&B yet (pod booting?)")
+            continue
         line = f"#{e['pr']} {e['run']} [{e['family']}] {state}"
         pts = [(x, h[e["metric"]]) for x, h in rows if h.get(e["metric"]) is not None]
         if pts:
