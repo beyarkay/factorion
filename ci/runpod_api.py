@@ -8,20 +8,12 @@ Required env var: RUNPOD_API_KEY.
 
 from __future__ import annotations
 
-import importlib.metadata
 import os
-import subprocess
-import sys
 import time
 
-# The workflows on main install an unpinned runpod, and 2.x (2026-10-30)
-# dropped the GraphQL pod calls this module's field names come from.
-if int(importlib.metadata.version("runpod").split(".")[0]) >= 2:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "runpod<2"])
+import runpod
 
-import runpod  # noqa: E402
-
-from ci.config import (  # noqa: E402
+from ci.config import (
     ALLOWED_CUDA_VERSIONS,
     CONTAINER_DISK_GB,
     DOCKER_IMAGE,
