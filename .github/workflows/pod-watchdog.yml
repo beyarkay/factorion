@@ -27,7 +27,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install runpod
-        run: pip install runpod
+        run: pip install "runpod<2"
 
       - name: Reap expired pods
         env:

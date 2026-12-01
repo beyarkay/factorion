@@ -78,7 +78,7 @@ jobs:
           enable-cache: true
 
       - name: Install CI dependencies
-        run: uv pip install --system tyro runpod wandb pyyaml requests
+        run: uv pip install --system tyro "runpod<2" wandb pyyaml requests
 
       - name: Dispatch
         id: dispatch
