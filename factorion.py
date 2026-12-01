@@ -59,6 +59,10 @@ if (_RS_DIR / "src").is_dir():
         if not _factorion_rs_is_current(_expected_hash):
             raise ImportError(f"Rebuilt factorion_rs did not land in {sys.prefix}")
 
+# The engine's thread pool defaults to one thread per host core; a pod sees
+# the host's hundred while owning a few, and every DataLoader worker gets its
+# own pool.
+os.environ.setdefault("RAYON_NUM_THREADS", "4")
 import factorion_rs  # noqa: E402
 
 class Html:
