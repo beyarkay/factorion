@@ -26,7 +26,7 @@ import tqdm
 import tyro
 
 from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, score_world, world_to_state
-from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Factory, LessonKind, blank_entities
+from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Channel, Factory, LessonKind, blank_entities
 from sft import (
     assert_device_ok,
     build_eval_factories,
@@ -35,6 +35,7 @@ from sft import (
     cuda_env_info,
     denoise_step,
     generation_metrics,
+    opened,
     resolve_checkpoint,
     squeezed,
     upload_replacing,
@@ -44,6 +45,7 @@ from training_config import RlArgs, SftArgs, wsd_multiplier
 # Far above the eval seeds (9M-11M); build_factory seeds numpy, which caps
 # seeds at 2**32 - 1, so a run gets 10M seeds and run seeds up to 229.
 _TRAIN_SEED_BASE = 2_000_000_000
+_CH_FOOTPRINT = Channel.FOOTPRINT.value
 # Builds per batched forward: bounds memory only.
 _CHUNK = 256
 
@@ -58,8 +60,9 @@ def _signature(args: RlArgs) -> str:
 
 def _factories(args: RlArgs) -> Iterator[tuple[LessonKind, Factory, Factory]]:
     """Fresh training (kind, factory, task) forever, kinds drawn uniformly. The
-    task is what gets built: the factory itself, or `squeeze_frac` of the
-    time the lesson squeezed (`sft.squeezed`)."""
+    task is what gets built: the factory itself, the lesson squeezed
+    (`sft.squeezed`, `squeeze_frac` of the time) or given the whole grid
+    (`sft.opened`, `open_frac`)."""
     rng = random.Random(args.seed)
     seed = _TRAIN_SEED_BASE + args.seed * 10_000_000
     while True:
@@ -68,9 +71,13 @@ def _factories(args: RlArgs) -> Iterator[tuple[LessonKind, Factory, Factory]]:
         factory = build_lesson(kind, seed, args.size, args.box_frac)
         if factory is None:
             continue
-        task = None
-        if not LESSON_IS_TRIAL[kind] and rng.random() < args.squeeze_frac:
+        task, room = None, rng.random()
+        if LESSON_IS_TRIAL[kind]:
+            pass
+        elif room < args.squeeze_frac:
             task = squeezed(factory, rng.randint(0, 3), rng.randint(0, 6), seed)
+        elif room < args.squeeze_frac + args.open_frac:
+            task = opened(factory)
         yield kind, factory, task or factory
 
 
@@ -129,7 +136,8 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
     for f, (kind, factory, task) in enumerate(batch):
         group = roll["scores"][f * G : (f + 1) * G]
         thput = [s["thput"] for s in group]
-        lesson = "" if task is factory else "squeezed_"
+        free = (task.world_CWH[_CH_FOOTPRINT] != 0).sum() - (factory.world_CWH[_CH_FOOTPRINT] != 0).sum()
+        lesson = "" if task is factory else "squeezed_" if free < 0 else "open_"
         for pool in ("trial_" if LESSON_IS_TRIAL[kind] else lesson, f"{kind.name}/"):
             p = pools.setdefault(pool, {})
             p.setdefault("thput", []).extend(thput)
@@ -166,6 +174,7 @@ def train_rl(args: RlArgs):
         name: [(s, k, t) for s, k, f in eval_factories[::4] if not LESSON_IS_TRIAL[k] and (t := squeezed(f, rows, walls, s))]
         for name, rows, walls in (("squeeze2", 2, 0), ("wall3", 0, 3))
     }
+    tight_evals["open"] = [(s, k, opened(f)) for s, k, f in eval_factories[::4] if not LESSON_IS_TRIAL[k]]
     G = args.group_size
     steps_per_iter = args.groups * G * gen.gen_steps
     num_iterations = max(1, args.total_timesteps // steps_per_iter)

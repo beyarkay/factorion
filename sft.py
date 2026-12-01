@@ -218,6 +218,18 @@ def squeezed(factory: Factory, rows: int, walls: int, seed: int) -> Optional[Fac
     return replace(factory, world_CWH=world, total_entities=0, protected_positions=frozenset())
 
 
+def opened(factory: Factory) -> Factory:
+    """The lesson's markers with the whole grid buildable: room for more
+    machines than its reference has, scored against the reference's rate."""
+    ent = factory.world_CWH[Channel.ENTITIES.value]
+    markers = (ent == _SOURCE_ENT_ID) | (ent == _SINK_ENT_ID)
+    world = factory.world_CWH.clone()
+    world[:, ~markers] = 0
+    world[Channel.FOOTPRINT.value] = Footprint.AVAILABLE.value
+    refresh_power(world)
+    return replace(factory, world_CWH=world, total_entities=0, protected_positions=frozenset())
+
+
 def build_lesson(kind: LessonKind, seed: int, size: int, box_frac: float) -> Optional[Factory]:
     """A `kind` lesson on a size × size grid, augmented `box_frac` of the time
     (by seed) into a boxed one (`boxed_factory`). None when it doesn't build."""

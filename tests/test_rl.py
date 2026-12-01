@@ -37,7 +37,7 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
 
 
 def test_squeezed_lessons_keep_markers_and_lose_room():
-    stream = _factories(RlArgs(squeeze_frac=1.0))
+    stream = _factories(RlArgs(squeeze_frac=1.0, open_frac=0.0))
     tight = 0
     for kind, factory, task in (next(stream) for _ in range(12)):
         ent, built = task.world_CWH[Channel.ENTITIES.value], factory.world_CWH[Channel.ENTITIES.value]
@@ -49,6 +49,12 @@ def test_squeezed_lessons_keep_markers_and_lose_room():
         free = lambda f: (f.world_CWH[Channel.FOOTPRINT.value] != 0).sum()  # noqa: E731
         assert free(task) < free(factory)
     assert tight
+
+
+def test_opened_lessons_have_the_whole_grid():
+    stream = _factories(RlArgs(squeeze_frac=0.0, open_frac=1.0))
+    opened = [task for kind, factory, task in (next(stream) for _ in range(12)) if task is not factory]
+    assert opened and all(bool((t.world_CWH[Channel.FOOTPRINT.value] != 0).all()) for t in opened)
 
 
 def test_rl_trains_a_denoiser_checkpoint(tmp_path):
