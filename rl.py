@@ -26,7 +26,7 @@ import torch.optim as optim
 import tqdm
 import tyro
 
-from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, score_world, world_to_state
+from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, repower, score_world, world_to_state
 from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Factory, LessonKind, blank_entities
 from sft import (
     assert_device_ok,
@@ -84,6 +84,8 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     worlds = [
         legalize(cond_np[i], typ[i], rec[i], part[i], conf[i]) for i in range(len(cond))
     ]
+    if args.repair_power:
+        worlds = [repower(w) for w in worlds]
     scores = [score_world(w, batch[i // G][1].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
     best = [world_to_state(worlds[f * G + int(r.argmax())]) for f, r in enumerate(reward) if r.max() > r.min()]

@@ -121,6 +121,9 @@ class RlArgs(SharedArgs):
     """strength of the multiplicative entity-cost discount on the reward. Each
     entity costs its per-output recursively-expanded raw-item count plus
     cumulative craft time."""
+    repair_power: bool = True
+    """power every build's unpowered machines (`denoise.repower`) before it is
+    scored, so a best build teaches where its poles go"""
     ema_decay: float = 0.95
     """per-iteration decay of the weight EMA that is evaluated and
     checkpointed: the raw weights' eval swings by several points between
