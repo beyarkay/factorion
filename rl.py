@@ -73,8 +73,9 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     its builds scored alike) and the lesson references."""
     device = next(model.parameters()).device
     G = args.group_size
+    asks = [random.choice(args.goal_scales) * f.max_throughput for _, f in batch]
     cond = torch.as_tensor(
-        np.stack([world_to_state(blank_entities(f)[0].numpy(), f.max_throughput) for _, f in batch])
+        np.stack([world_to_state(blank_entities(f)[0].numpy(), ask) for (_, f), ask in zip(batch, asks)])
     )
     cond = cond.to(device).repeat_interleave(G, 0)
     model.eval()
