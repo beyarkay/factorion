@@ -266,7 +266,7 @@ fn world_throughput(world: &World) -> f64 {
 type Cell = (i64, i64);
 
 /// Whether a route may tunnel under blocked cells, and how it may begin.
-enum Underground {
+pub(crate) enum Underground {
     /// Belt-only: a plain shortest belt search; tunnels are never used.
     Off,
     /// Tunnels may clear blocked cells. `Some(dir)` also lets the route open with
@@ -707,7 +707,7 @@ fn path_to_belts(path: &[Cell], end_dir: Direction) -> Vec<UgPlacement> {
 
 /// The single shortest route from `start` to `end`, or `None` — a thin wrapper
 /// over [`find_belt_paths`] for the common "just one path" case.
-fn find_belt_path(
+pub(crate) fn find_belt_path(
     start: Cell,
     end: Cell,
     end_dir: Direction,
@@ -757,7 +757,7 @@ pub struct BuiltFactory {
 
 /// Lay a route into `world`: plain belts, and underground tunnel ends for any
 /// `Misc`-tagged placement.
-fn place_belts(world: &mut World, belts: &[UgPlacement]) {
+pub(crate) fn place_belts(world: &mut World, belts: &[UgPlacement]) {
     for &(x, y, d, m) in belts {
         if m == Misc::None {
             world.set(
@@ -4806,11 +4806,11 @@ fn build_factory_n_ingredients(size: usize, rng: &mut Rng, n: usize) -> Option<B
 // under it ──────────────────────────────────────────────────────────────────
 
 /// Max tiles spanned by an underground tunnel (engine reach is 6, `entities.rs`).
-const UNDERGROUND_MAX_OFFSET: i64 = 5;
+pub(crate) const UNDERGROUND_MAX_OFFSET: i64 = 5;
 
 /// A belt/underground placement `(x, y, facing, misc)`: `Misc::None` for a plain
 /// belt, `UndergroundDown`/`UndergroundUp` for the tunnel ends.
-type UgPlacement = (i64, i64, Direction, Misc);
+pub(crate) type UgPlacement = (i64, i64, Direction, Misc);
 
 /// 4-connected components of the free cells (in-grid, not in `obstruction`),
 /// returned largest-first (stable on ties).

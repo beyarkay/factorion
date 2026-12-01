@@ -20,6 +20,7 @@
 // requires `alloc` to be visible at the crate root.
 extern crate alloc;
 
+mod compact;
 mod entities;
 mod factory_gen;
 mod graph;
@@ -126,6 +127,18 @@ fn py_place_poles(
     let arr = numpy::ndarray::Array3::from_shape_vec((w, h, c), data)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     Ok(Some(arr.into_pyarray(py).unbind()))
+}
+
+/// `world` rebuilt on fewer tiles in a smaller bounding box at no loss of
+/// throughput (see [`compact::compact`]), its power channel refreshed.
+#[cfg(feature = "pyo3-bindings")]
+#[pyfunction]
+fn py_compact(py: Python<'_>, world: PyReadonlyArray3<i64>) -> PyResult<Py<numpy::PyArray3<i64>>> {
+    let world = World::from_numpy(&world);
+    let (data, w, h, c) = py.allow_threads(|| compact::compact(&world).into_whc());
+    let arr = numpy::ndarray::Array3::from_shape_vec((w, h, c), data)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok(arr.into_pyarray(py).unbind())
 }
 
 /// Each world of a `(B, W, H, C)` batch without the entities its throughput
@@ -466,6 +479,7 @@ fn factorion_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_power_map, m)?)?;
     m.add_function(wrap_pyfunction!(py_place_poles, m)?)?;
     m.add_function(wrap_pyfunction!(py_prune, m)?)?;
+    m.add_function(wrap_pyfunction!(py_compact, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_graph, m)?)?;
     m.add_function(wrap_pyfunction!(py_entity_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(py_unit_tiles, m)?)?;
