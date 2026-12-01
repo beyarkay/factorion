@@ -115,6 +115,10 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator, cuts=()) -> dic
         for lo in ((len(batch) + 2 * k) * G, (len(batch) + 2 * k + 1) * G):
             rates = [factorion_rs.simulate_throughput(np.ascontiguousarray(w.transpose(1, 2, 0)))[0] for w in worlds[lo : lo + G]]
             stages.append((max(rates), worlds[lo + int(np.argmax(rates))]))
+            # A stage that delivers is a target for its own task: the more
+            # stages the model can build, the more trials it can stitch.
+            if stages[-1][0] > 0:
+                best.append(world_to_state(stages[-1][1]))
         if min(rate for rate, _ in stages) > 0:
             whole = repower(join(stages[0][1], stages[1][1]))
             if score_world(whole, factory.max_throughput, args.entity_cost_scale)["thput"] > 0:
