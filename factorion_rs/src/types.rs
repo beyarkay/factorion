@@ -1905,7 +1905,7 @@ pub fn all_recipes() -> Vec<(Item, Recipe)> {
         (
             Item::Landfill,
             Recipe {
-                consumes: nonempty![(Item::Stone, 20.0)],
+                consumes: nonempty![(Item::Stone, 50.0)],
                 produces: nonempty![(Item::Landfill, 1.0)],
                 crafting_time: 0.5,
                 produced_by: ASSEMBLING_MACHINES,
@@ -1960,9 +1960,9 @@ pub fn all_recipes() -> Vec<(Item, Recipe)> {
             Recipe {
                 consumes: nonempty![
                     (Item::CopperPlate, 10.0),
-                    (Item::IronGearWheel, 10.0),
-                    (Item::IronPlate, 5.0),
-                    (Item::Wood, 15.0)
+                    (Item::IronGearWheel, 5.0),
+                    (Item::IronPlate, 15.0),
+                    (Item::Wood, 5.0)
                 ],
                 produces: nonempty![(Item::Shotgun, 1.0)],
                 crafting_time: 10.0,
@@ -1974,9 +1974,9 @@ pub fn all_recipes() -> Vec<(Item, Recipe)> {
             Recipe {
                 consumes: nonempty![
                     (Item::CopperPlate, 10.0),
-                    (Item::IronGearWheel, 10.0),
-                    (Item::SteelPlate, 5.0),
-                    (Item::Wood, 15.0)
+                    (Item::IronGearWheel, 5.0),
+                    (Item::SteelPlate, 15.0),
+                    (Item::Wood, 10.0)
                 ],
                 produces: nonempty![(Item::CombatShotgun, 1.0)],
                 crafting_time: 10.0,
