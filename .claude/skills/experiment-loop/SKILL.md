@@ -74,6 +74,10 @@ the metric against the baseline at matched x, and it flags:
 
   Twice in one day, numbers quoted from memory into a closing comment were
   wrong.
+- **Build comment bodies without the shell expanding them.** Write the body
+  with a file tool, or use a quoted heredoc (`<<'EOF'`). In an unquoted heredoc,
+  a markdown code span such as `` `active` `` runs as a command and silently
+  posts a blank.
 - **Judge on the difference curve** (see CLAUDE.md, "Reading a compare"), not
   on the endpoint.
 - **Close the record** with `runs.py close <run> win|flat|loss|killed`, close
