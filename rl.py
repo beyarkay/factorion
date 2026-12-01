@@ -25,7 +25,7 @@ import torch.optim as optim
 import tqdm
 import tyro
 
-from denoise import CH_PART, generate, legalize, load_denoiser, score_world, world_to_state
+from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, score_world, world_to_state
 from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Factory, LessonKind, blank_entities
 from sft import (
     assert_device_ok,
@@ -95,7 +95,13 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     best = [world_to_state(worlds[f * G + int(r.argmax())]) for f, r in enumerate(reward) if r.max() > r.min()]
     refs = [world_to_state(f.world_CWH) for kind, f, _ in batch if not LESSON_IS_TRIAL[kind]]
     targets = {k: torch.as_tensor(np.stack(xs)).to(device) if xs else None for k, xs in (("best", best), ("refs", refs))}
-    return {"scores": scores, **targets}
+    # How unlike each other a factory's builds are: the share of its free
+    # tiles on which a build and the next one differ.
+    free = free_mask(cond).cpu().numpy().reshape(-1, G, *typ.shape[1:])
+    grouped = typ.reshape(free.shape)
+    differ = (grouped != np.roll(grouped, 1, axis=1)) & free
+    diversity = float(differ.sum() / max(free.sum(), 1))
+    return {"scores": scores, "diversity": diversity, **targets}
 
 
 def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs) -> dict:
@@ -132,6 +138,7 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
             p.setdefault("entity_cost", []).extend(s["entity_cost"] for s in group)
     for pool, p in pools.items():
         out |= {f"rollout/{pool}{k}": float(np.mean(v)) for k, v in p.items()}
+    out["rollout/diversity"] = roll["diversity"]
     return out
 
 
