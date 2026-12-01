@@ -147,6 +147,12 @@ class SftArgs(SharedArgs):
     noise_one_frac: float = 0.1
     """fraction of examples that are pure noise (level 1), where generation
     starts; the rest are uniform in [0, 1]"""
+    wrap_frac: float = 0.2
+    """fraction of lessons pruned to what their throughput needs and made
+    buildable only on (about) their own tiles (`sft.wrapped`)"""
+    pack_frac: float = 0.3
+    """fraction of training factories that are two to four such lessons of
+    any kinds sharing the grid (`sft.packed_factory`)"""
     unroll: bool = True
     """also train on the model's own sampled prediction (SUNDAE's unrolled
     denoising), the input every generation step after the first sees"""
