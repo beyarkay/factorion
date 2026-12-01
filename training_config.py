@@ -152,7 +152,9 @@ class RlArgs(SharedArgs):
     """per-iteration decay of the weight EMA that is evaluated and
     checkpointed: the raw weights' eval swings by several points between
     neighbouring iterations"""
-    eval_every: int = 50
+    rollout_steps: int = 24
+    """ancestral steps of each training build (the eval keeps `SftArgs.gen_steps`)"""
+    eval_every: int = 17
     """run the held-out generation eval every N iterations (and on the last)"""
     amp: bool = True
     """bf16 autocast for the network on CUDA; losses stay fp32"""

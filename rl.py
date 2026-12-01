@@ -18,6 +18,7 @@ import copy
 import os
 import random
 import time
+from dataclasses import replace
 from typing import Iterator, Optional
 
 import numpy as np
@@ -211,7 +212,10 @@ def train_rl(args: RlArgs):
     tight_evals |= build_tight_factories(gen)
     tight_evals["pack_open"] = [(s, k, opened(f)) for s, k, f in tight_evals["pack"]]
     G = args.group_size
-    steps_per_iter = args.groups * G * gen.gen_steps
+    # Builds get more ancestral steps than the eval: multi-part factories
+    # wire up far more often with them (#535: 0.00 -> 0.31 at 48 steps).
+    roll_gen = replace(gen, gen_steps=args.rollout_steps)
+    steps_per_iter = args.groups * G * roll_gen.gen_steps
     num_iterations = max(1, args.total_timesteps // steps_per_iter)
     run_name = _signature(args)
     print(f"RAFT on {device}: {num_iterations} iterations of {args.groups} factories x {G} builds")
@@ -246,7 +250,7 @@ def train_rl(args: RlArgs):
             optimizer.param_groups[0]["lr"] = lr
             t0 = time.time()
             batch = [next(stream) for _ in range(args.groups)]
-            roll = rollout(model, batch, args, gen, generator)
+            roll = rollout(model, batch, args, roll_gen, generator)
             t1 = time.time()
             replay = None
             if archive:
