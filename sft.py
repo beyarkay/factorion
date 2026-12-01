@@ -377,6 +377,9 @@ def corrupt_states(state, args: SftArgs, prior):
     return tokens_to_state(state, free, *corrupt(state_to_tokens(state), free, t, prior))
 
 
+_PROF: dict = {}
+
+
 def denoise_step(model, state, noisy, args: SftArgs, scale=1.0):
     """One training batch: predict `state` from `noisy` (`corrupt_states`),
     (unroll), and backpropagate `scale` times the loss. Returns (loss, stats),
@@ -391,23 +394,43 @@ def denoise_step(model, state, noisy, args: SftArgs, scale=1.0):
         (scale / passes * loss).backward()
         return {k: v.detach() / passes for k, v in terms.items()}, loss.detach() / passes
 
+    def _mark(name):
+        if noisy.is_cuda:
+            torch.cuda.synchronize()
+        now = time.perf_counter()
+        _PROF[name] = _PROF.get(name, 0.0) + now - _mark.t
+        _mark.t = now
+
+    _mark.t = time.perf_counter()
+    _PROF["steps"] = _PROF.get("steps", 0) + 1
     logits = model(noisy)
     terms = model.losses(logits, clean, free)
+    _mark("fwd1+loss")
     if args.unroll:
         # SUNDAE: also denoise the model's own sample of its prediction, the
         # kind of input every generation step after the first sees. Its power
         # refresh runs on the CPU while the GPU backpropagates the first pass.
         with torch.no_grad():
             own = tokens_to_state(state, free, *model.pick(logits.detach(), temperature=1.0), power=False)
+            _mark("pick+to_state")
             powered = refresh_power_async(own)
+            _mark("power_async_start")
     stats, loss = backward(terms)
+    _mark("bwd1")
     if args.unroll:
         powered()
+        _mark("power_finish")
         stats2, loss2 = backward(model.losses(model(own), clean, free))
+        _mark("fwd2+bwd2")
         stats, loss = {k: v + stats2[k] for k, v in stats.items()}, loss + loss2
     with torch.no_grad():
         typ_pred = model.pick(logits.detach())[0]
         stats["type_acc"] = ((typ_pred == clean[0]) & free).sum() / free.sum().clamp(min=1)
+    _mark("type_acc")
+    if _PROF["steps"] % 300 == 0:
+        n = _PROF.pop("steps")
+        print("[dbg] ms/step: " + ", ".join(f"{k} {v / n * 1e3:.1f}" for k, v in _PROF.items()), flush=True)
+        _PROF.clear()
     return loss, stats
 
 
@@ -538,6 +561,15 @@ def train_sft(args: SftArgs):
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
 
+    import subprocess
+
+    print(f"[dbg] os.cpu_count {os.cpu_count()} loadavg {os.getloadavg()}", flush=True)
+    for n in ("1", "4", "16", None):
+        env = {k: v for k, v in os.environ.items() if k != "RAYON_NUM_THREADS"}
+        if n:
+            env["RAYON_NUM_THREADS"] = n
+        out = subprocess.run([sys.executable, "scripts/bench_power_threads.py"], env=env, capture_output=True, text=True)
+        print(out.stdout + out.stderr[-500:], flush=True)
     t0 = time.time()
     if args.batch_size % args.noise_repeats:
         raise ValueError("batch_size must be a multiple of noise_repeats")
@@ -640,13 +672,20 @@ def train_sft(args: SftArgs):
 
         model.train()
         optimizer.zero_grad(set_to_none=True)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        _PROF["fetch+to_device"] = _PROF.get("fetch+to_device", 0.0) + time.time() - t_data
         loss, stats = denoise_step(fwd, state, noisy, args)
+        _t_opt = time.perf_counter()
         grad_norm = nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm or float("inf"))
         optimizer.step()
         scheduler.step()
         decay = min(args.ema_decay, (1 + step) / (10 + step))
         with torch.no_grad():
             torch._foreach_lerp_(ema_params, model_params, 1 - decay)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        _PROF["clip+opt+ema"] = _PROF.get("clip+opt+ema", 0.0) + time.perf_counter() - _t_opt
         step += 1
         samples_seen += state.shape[0]
         window_samples += state.shape[0]
