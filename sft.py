@@ -663,8 +663,10 @@ def train_sft(args: SftArgs):
         metrics = {f"train/{k}": float(v) / n_acc for k, v in acc.items()}
         acc, n_acc = {}, 0
         t_eval = time.time()
+        print("[dbg] eval start", flush=True)
         metrics |= val_denoise_metrics(ema, val_states, args, device)
         t_gen = time.time()
+        print(f"[dbg] val_denoise_metrics {t_gen - t_eval:.1f}s; cpus affinity {len(os.sched_getaffinity(0))} of {os.cpu_count()}", flush=True)
         metrics |= generation_metrics(ema, factories, args, device)
         metrics |= {
             "train/samples_seen": samples_seen,

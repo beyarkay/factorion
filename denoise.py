@@ -540,8 +540,15 @@ def generate(model, cond, steps=8, refine=8, temperature=1.0, generator=None, tr
         start_toks, mask = start
         toks = tuple(torch.where(mask, s, t) for s, t in zip(start_toks, toks))
     B = cond.shape[0]
+    import time as _t
     for k in range(steps):
-        logits = model(tokens_to_state(cond, free, *toks))
+        _a = _t.time()
+        _st = tokens_to_state(cond, free, *toks)
+        _b = _t.time()
+        logits = model(_st)
+        if cond.is_cuda:
+            torch.cuda.synchronize()
+        print(f"[dbg] gen step {k} B={B}: tokens_to_state(power) {_b - _a:.2f}s, forward {_t.time() - _b:.2f}s", flush=True)
         toks = model.pick(logits, temperature, generator)
         if trace is not None:
             trace.append((toks, model.conf(logits, toks)))
@@ -610,7 +617,12 @@ def run_denoise_eval(
     for lo in range(0, len(chains), batch_chains):
         chunk = chains[lo : lo + batch_chains]
         cond = cond_all[[f for f, _ in chunk]].to(device)
+        import time as _t
+        _t0 = _t.time()
         toks, conf, conv, nref = generate(model, cond, steps, refine, temperature, gen)
+        if cond.is_cuda:
+            torch.cuda.synchronize()
+        _t1 = _t.time()
         n_conv += int(conv.sum())
         n_refine_total += int(nref.sum())
         typ, rec, part = (t.cpu().numpy() for t in toks)
@@ -620,6 +632,7 @@ def run_denoise_eval(
             r = score_world(world, factories[f][2].max_throughput, cost_scale)
             r.update(chain=j, world=world)
             results[f].append(r)
+        print(f"[dbg] eval chunk {lo}/{len(chains)}: generate {_t1 - _t0:.1f}s, legalize+score {_t.time() - _t1:.1f}s", flush=True)
 
     ns = sorted({1, min(8, best_of), best_of})
     out: dict = {"converged_frac": n_conv / len(chains), "refine_steps": n_refine_total / len(chains)}
