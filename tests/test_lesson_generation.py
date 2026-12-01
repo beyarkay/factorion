@@ -1998,9 +1998,16 @@ def test_route_belts_rebuild_from_markers(kind, seed):
     assert rs_throughput(world.permute(1, 2, 0))[0] == 0
 
 
-@pytest.mark.parametrize("kind", [LessonKind.TWO_FACTORIES_1IN, LessonKind.SHARED_SOURCE_1IN])
+@pytest.mark.parametrize(
+    "kind,n_markers",
+    [
+        (LessonKind.TWO_FACTORIES_1IN, 4),
+        (LessonKind.SHARED_SOURCE_1IN, 3),
+        (LessonKind.SHARED_INTERMEDIATE_2OUT, 5),
+    ],
+)
 @pytest.mark.parametrize("seed", range(10))
-def test_two_product_lessons_rebuild_from_markers(kind, seed):
+def test_two_product_lessons_rebuild_from_markers(kind, n_markers, seed):
     """A two-product lesson delivers a different item to each of its two
     sinks, scores exactly its reference, and blanks down to its markers."""
     import factorion_rs
@@ -2019,4 +2026,4 @@ def test_two_product_lessons_rebuild_from_markers(kind, seed):
     left = world[Channel.ENTITIES.value]
     markers = (left == str2ent("source").value) | (left == str2ent("sink").value)
     assert ((left > 0) == markers).all()
-    assert int(markers.sum()) == (3 if kind == LessonKind.SHARED_SOURCE_1IN else 4)
+    assert int(markers.sum()) == n_markers

@@ -210,6 +210,7 @@ FULL_FACTORY_KINDS: tuple["LessonKind", ...] = (
     LessonKind.DIRECT_INSERT_2IN,
     LessonKind.INTERMEDIATE_BELT_2IN,
     LessonKind.MIRRORED_2IN,
+    LessonKind.SHARED_INTERMEDIATE_2OUT,
     LessonKind.REACH_OVER_3IN,
     LessonKind.REACH_OVER_4IN,
     *(k for k in LessonKind if LESSON_IS_TRIAL[k]),
