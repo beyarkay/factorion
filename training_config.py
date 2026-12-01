@@ -142,6 +142,9 @@ class RlArgs(SharedArgs):
     repair_power: bool = True
     """power every build's unpowered machines (`denoise.repower`) before it is
     scored, so a best build teaches where its poles go"""
+    prune_targets: bool = True
+    """strip every training target (best builds and lesson references) of the
+    entities its throughput doesn't need (`factorion_rs.py_prune`)"""
     ema_decay: float = 0.95
     """per-iteration decay of the weight EMA that is evaluated and
     checkpointed: the raw weights' eval swings by several points between

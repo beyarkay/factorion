@@ -20,13 +20,24 @@ import random
 import time
 from typing import Iterator
 
+import factorion_rs
 import numpy as np
 import torch
 import torch.optim as optim
 import tqdm
 import tyro
 
-from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, repower, score_world, world_to_state
+from denoise import (
+    CH_PART,
+    built_tiles,
+    free_mask,
+    generate,
+    legalize,
+    load_denoiser,
+    repower,
+    score_world,
+    world_to_state,
+)
 from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Channel, Factory, LessonKind, blank_entities
 from sft import (
     assert_device_ok,
@@ -82,10 +93,15 @@ def _factories(args: RlArgs) -> Iterator[tuple[LessonKind, Factory, Factory]]:
         yield kind, factory, task or factory
 
 
+def _whc(worlds_CWH: list[np.ndarray]) -> np.ndarray:
+    return np.ascontiguousarray(np.stack(worlds_CWH).transpose(0, 2, 3, 1)).astype(np.int64)
+
+
 def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     """`group_size` builds of each (kind, factory, task) in `batch`, their
     scores, and the training targets: each task's best build (none when all
-    its builds scored alike) and the lesson references."""
+    its builds scored alike) and the lesson references, pruned of what their
+    throughput doesn't need when `prune_targets`."""
     device = next(model.parameters()).device
     G = args.group_size
     cond = torch.as_tensor(np.stack([world_to_state(blank_entities(t)[0].numpy()) for _, _, t in batch]))
@@ -105,9 +121,14 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
         s["score"] /= 1 + args.tile_cost_scale * s["tiles"]
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
     picks = [f * G + int(r.argmax()) for f, r in enumerate(reward) if r.max() > r.min()]
-    best = [world_to_state(worlds[i]) for i in picks]
+    best = [worlds[i] for i in picks]
+    refs = [f.world_CWH.numpy() for kind, f, _ in batch if not LESSON_IS_TRIAL[kind]]
+    built = sum(built_tiles(w) for w in best)
+    if args.prune_targets:
+        best, refs = ([w.transpose(2, 0, 1) for w in factorion_rs.py_prune(_whc(ws))] if ws else ws for ws in (best, refs))
+    pruned = 1 - sum(built_tiles(w) for w in best) / max(built, 1)
+    best, refs = ([world_to_state(w) for w in ws] for ws in (best, refs))
     keep = [b for b, i in zip(best, picks) if scores[i]["thput"] >= args.archive_min_thput]
-    refs = [world_to_state(f.world_CWH) for kind, f, _ in batch if not LESSON_IS_TRIAL[kind]]
     targets = {k: torch.as_tensor(np.stack(xs)).to(device) if xs else None for k, xs in (("best", best), ("refs", refs))}
     # How unlike each other a factory's builds are: the share of its free
     # tiles on which a build and the next one differ.
@@ -115,7 +136,7 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     grouped = typ.reshape(free.shape)
     differ = (grouped != np.roll(grouped, 1, axis=1)) & free
     diversity = float(differ.sum() / max(free.sum(), 1))
-    return {"scores": scores, "diversity": diversity, "keep": keep, **targets}
+    return {"scores": scores, "diversity": diversity, "pruned": pruned, "keep": keep, **targets}
 
 
 def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs, replay=None) -> dict:
@@ -160,6 +181,7 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
     for pool, p in pools.items():
         out |= {f"rollout/{pool}{k}": float(np.mean(v)) for k, v in p.items()}
     out["rollout/diversity"] = roll["diversity"]
+    out["rollout/pruned"] = roll["pruned"]
     return out
 
 
