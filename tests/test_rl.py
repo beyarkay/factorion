@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import rl  # noqa: E402
 from denoise import DenoiserUNet, load_denoiser, world_to_state  # noqa: E402
 from helpers import TINY, Channel, str2ent  # noqa: E402
-from rl import _factories, rollout, update  # noqa: E402
+from rl import _factories, _stitchable, rollout, update  # noqa: E402
 from training_config import RlArgs, SftArgs  # noqa: E402
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
@@ -57,6 +57,21 @@ def test_opened_lessons_have_the_whole_grid():
     stream = _factories(RlArgs(squeeze_frac=0.0, open_frac=1.0))
     opened = [task for kind, factory, task in (next(stream) for _ in range(12)) if task is not factory]
     assert opened and all(bool((t.world_CWH[Channel.FOOTPRINT.value] != 0).all()) for t in opened)
+
+
+def test_a_depth_two_trial_is_cut_into_two_stages_that_join():
+    factory, one, two, join = next(_stitchable(RlArgs()))
+    trial = factory.world_CWH.numpy()
+    source, sink, belt = (str2ent(n).value for n in ("source", "sink", "transport_belt"))
+    ent = Channel.ENTITIES.value
+    assert (one[ent] == sink).sum() == 1 and (two[ent] == sink).sum() == 1
+    assert (one[ent] == source).sum() + (two[ent] == source).sum() == (trial[ent] == source).sum() + 1
+    free = [w[Channel.FOOTPRINT.value] != 0 for w in (one, two, trial)]
+    assert not (free[0] & free[1]).any() and ((free[0] | free[1]) == free[2]).all()
+    whole = join(one, two)
+    assert (whole[ent] == belt).sum() == 2 and ((whole[ent] == source) == (trial[ent] == source)).all()
+    roll = rollout(DenoiserUNet(**TINY), [], RlArgs(group_size=2), SftArgs(gen_steps=1, gen_refine=0), None, [(factory, one, two, join)])
+    assert roll["stitched"] in (0.0, 1.0)
 
 
 def test_rl_trains_a_denoiser_checkpoint(tmp_path):
