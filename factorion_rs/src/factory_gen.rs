@@ -3895,7 +3895,8 @@ fn two_stage_recipes() -> Option<NonEmpty<TwoStage>> {
 /// split between 1-2 plain inserters taking them and 1-2 long-handed inserters
 /// reaching over that lane onto an output lane beyond. A lane with two
 /// ingredients carries one per belt lane: it opens a tile before its first
-/// tap with a head side-loaded from both flanks, one source route each.
+/// tap with a head side-loaded from both flanks, one source route each, and
+/// the output lane beside one runs the same way, exiting clear of its feeds.
 ///
 /// Lane directions are drawn per seed, the sources and sink sit at any free
 /// cells wired up by [`wire_markers`], and the world is then randomly
@@ -4017,6 +4018,12 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         }
         if lanes.len() < 3 {
             continue;
+        }
+        // A side-loaded other lane's outer flank feed lands in the output
+        // lane's row, so the output runs away from it: an exit beside that
+        // feed often leaves the sink route no way out.
+        if others.is_two() {
+            lanes[2].1 = lanes[1].1;
         }
         // A side-loaded lane gains a head tile upstream of its first tap. The
         // other lane's flanks are the product machines' face and the output
