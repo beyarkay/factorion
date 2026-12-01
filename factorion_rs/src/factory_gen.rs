@@ -3780,38 +3780,84 @@ fn build_opposite_feeds_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> 
     None
 }
 
-/// A two-ingredient product (tier-1 craftable) with an ingredient `x` that is
-/// itself crafted from one ingredient.
+/// What an input lane carries: one ingredient, or two side-loaded one per
+/// lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cargo {
+    One(Item),
+    Two(Item, Item),
+}
+
+impl Cargo {
+    fn of(items: &[Item]) -> Option<Self> {
+        match *items {
+            [a] => Some(Cargo::One(a)),
+            [a, b] => Some(Cargo::Two(a, b)),
+            _ => None,
+        }
+    }
+
+    fn is_two(self) -> bool {
+        matches!(self, Cargo::Two(..))
+    }
+
+    /// `(ingredient, head, arrival direction)` per source route feeding a
+    /// lane along a row that flows `dir` from its first tile `first`: a lone
+    /// ingredient's route ends on that tile, two arrive at its flanks (which
+    /// ingredient at which is drawn per call).
+    fn feeds(self, rng: &mut Rng, first: Cell, dir: Direction) -> Vec<(Item, Cell, Direction)> {
+        match self {
+            Cargo::One(item) => vec![(item, first, dir)],
+            Cargo::Two(a, b) => {
+                let mut items = [a, b];
+                rng.shuffle(&mut items);
+                vec![
+                    (items[0], (first.0, first.1 - 1), Direction::South),
+                    (items[1], (first.0, first.1 + 1), Direction::North),
+                ]
+            }
+        }
+    }
+}
+
+/// A two- or three-ingredient product (tier-1 craftable) with an ingredient
+/// `x` that is itself crafted from one or two ingredients.
 struct TwoStage {
     product_key: Item,
     product: Recipe,
     x_key: Item,
-    x: Recipe,
-    /// The product's ingredient other than `x`.
-    other: Item,
+    /// What `x` is crafted from.
+    raw: Cargo,
+    /// The product's ingredients other than `x`.
+    others: Cargo,
 }
 
 /// Every [`TwoStage`] recipe pair, one per eligible `x`; `None` when there
 /// are none.
 fn two_stage_recipes() -> Option<NonEmpty<TwoStage>> {
-    let intermediates: HashMap<Item, (Item, Recipe)> = am1_recipes(1)?
-        .into_iter()
-        .map(|(key, r)| (r.produces.first().0, (key, r)))
+    let ingredients = |r: &Recipe| -> Vec<Item> { r.consumes.iter().map(|&(i, _)| i).collect() };
+    let intermediates: HashMap<Item, (Item, Cargo)> = (1..=2)
+        .filter_map(am1_recipes)
+        .flatten()
+        .filter_map(|(key, r)| Some((r.produces.first().0, (key, Cargo::of(&ingredients(&r))?))))
         .collect();
     NonEmpty::from_vec(
-        am1_recipes(2)?
-            .into_iter()
+        (2..=3)
+            .filter_map(am1_recipes)
+            .flatten()
             .flat_map(|(key, r)| {
-                let ings: Vec<(Item, f64)> = r.consumes.iter().copied().collect();
+                let ings = ingredients(&r);
                 let intermediates = &intermediates;
-                (0..2).filter_map(move |k| {
-                    let (x_key, x_recipe) = intermediates.get(&ings[k].0)?.clone();
+                (0..ings.len()).filter_map(move |k| {
+                    let &(x_key, raw) = intermediates.get(&ings[k])?;
+                    let mut others = ings.clone();
+                    others.remove(k);
                     Some(TwoStage {
                         product_key: key,
                         product: r.clone(),
                         x_key,
-                        x: x_recipe,
-                        other: ings[1 - k].0,
+                        raw,
+                        others: Cargo::of(&others)?,
                     })
                 })
             })
@@ -3823,19 +3869,21 @@ fn two_stage_recipes() -> Option<NonEmpty<TwoStage>> {
 // product machine ─────────────────────────────────────────────────────────
 
 /// Build a DIRECT_INSERT_2IN factory — two crafting stages. A random
-/// two-ingredient recipe whose ingredient X is itself crafted from one
-/// ingredient is built as a row of as many (X machine, product machine)
+/// [`TwoStage`] recipe — a product with an ingredient X that is itself
+/// crafted — is built as a row of as many (X machine, product machine)
 /// pairs as the grid fits: each X machine hands X straight to the product
 /// machine beside it through 1-3 inserters across the one-column gap. Each
 /// pair faces either way, so neighbouring pairs may put like machines side
 /// by side (X P P X, P X X P) or alternate (X P X P). Where the grid is at
 /// least 12 tall, half the seeds stack instead: a packed row of X machines
 /// directly above a row of product machines, each handing down through 1-3
-/// inserters. X's ingredient arrives on a lane along the north face of the
-/// X machines (2-3 plain inserters each); the product's other ingredient on
+/// inserters. X's ingredients arrive on a lane along the north face of the
+/// X machines (2-3 plain inserters each); the product's other ingredients on
 /// a lane along the south face of the product machines, whose three slots
-/// split between 1-2 plain inserters taking it and 1-2 long-handed inserters
-/// reaching over that lane onto an output lane beyond.
+/// split between 1-2 plain inserters taking them and 1-2 long-handed inserters
+/// reaching over that lane onto an output lane beyond. A lane with two
+/// ingredients carries one per belt lane: it opens a tile before its first
+/// tap with a head side-loaded from both flanks, one source route each.
 ///
 /// Lane directions are drawn per seed, the sources and sink sit at any free
 /// cells wired up by [`wire_markers`], and the world is then randomly
@@ -3850,7 +3898,6 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         return None;
     }
     let pool = two_stage_recipes()?;
-    let n_pairs = s / 7;
     let mut count = (500).max(size * size * 16);
     // Drawn once, outside the rejection loop, so the realised mix is the
     // lesson spec rather than whichever arrangement rejects least.
@@ -3864,11 +3911,14 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
             product_key: p_key,
             product: p_recipe,
             x_key,
-            x: x_recipe,
-            other,
-            ..
+            raw,
+            others,
         } = stages;
-        let raw = x_recipe.consumes.first().0;
+        // A side-loaded lane's head needs a free column past either end of
+        // the row, and the raw lane's a row north of it for its outer flank.
+        let margin = i64::from(raw.is_two() || others.is_two());
+        let north = i64::from(raw.is_two());
+        let n_pairs = (s - 2 * margin) / 7;
 
         // (anchor x, anchor y, recipe) per machine.
         let mut asm: Vec<(i64, i64, Item)> = Vec::new();
@@ -3879,9 +3929,9 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         let (raw_y, face_y);
         if stacked {
             let gap = rng.randint(0, 1);
-            let n = (s + gap) / (3 + gap);
-            let ax0 = rng.randint(0, s - 3 * n - gap * (n - 1));
-            let y0 = rng.randint(0, s - 12);
+            let n = (s - 2 * margin + gap) / (3 + gap);
+            let ax0 = rng.randint(margin, s - margin - 3 * n - gap * (n - 1));
+            let y0 = rng.randint(north, s - 12);
             for i in 0..n {
                 let ax = ax0 + i * (3 + gap);
                 let cols = [ax, ax + 1, ax + 2];
@@ -3899,8 +3949,8 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
             }
             (raw_y, face_y) = (y0, y0 + 9);
         } else {
-            let ax0 = rng.randint(0, s - 7 * n_pairs);
-            let ay = rng.randint(2, s - 6);
+            let ax0 = rng.randint(margin, s - margin - 7 * n_pairs);
+            let ay = rng.randint(2 + north, s - 6);
             for i in 0..n_pairs {
                 let base = ax0 + 7 * i;
                 let (xx, px, handoff) = if rng.choice_index(2) == 0 {
@@ -3956,9 +4006,24 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         if lanes.len() < 3 {
             continue;
         }
-        // A lane's first tile is its head (the last tile of a source route)
-        // and its last tile the output exit (the first of the sink route); the
-        // cell past an input lane's last tile is its overshoot.
+        // A side-loaded lane gains a head tile upstream of its first tap. The
+        // other lane's flanks are the product machines' face and the output
+        // lane's row, so its head clears the output taps too.
+        let (.., out_lo, out_hi) = lanes[2];
+        for (lane, two, lo_past, hi_past) in [
+            (0, raw.is_two(), i64::MAX, i64::MIN),
+            (1, others.is_two(), out_lo, out_hi),
+        ] {
+            let (_, dir, lo, hi) = &mut lanes[lane];
+            if two && *dir == Direction::East {
+                *lo = (*lo).min(lo_past) - 1;
+            } else if two {
+                *hi = (*hi).max(hi_past) + 1;
+            }
+        }
+        // A lane's first tile is its head (the last tile of a lone source
+        // route) and its last tile the output exit (the first of the sink
+        // route); the cell past an input lane's last tile is its overshoot.
         let ends = |&(y, dir, lo, hi): &(i64, Direction, i64, i64)| {
             if dir == Direction::East {
                 ((lo, y), (hi, y), (hi + 1, y))
@@ -3969,10 +4034,13 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         let (raw_head, _, raw_over) = ends(&lanes[0]);
         let (other_head, _, other_over) = ends(&lanes[1]);
         let (_, exit, _) = ends(&lanes[2]);
+        let mut lane_feeds = raw.feeds(rng, raw_head, lanes[0].1);
+        lane_feeds.extend(others.feeds(rng, other_head, lanes[1].1));
+        let heads: Vec<(Cell, Direction)> = lane_feeds.iter().map(|&(_, c, d)| (c, d)).collect();
         let belts: Vec<UgPlacement> = lanes
             .iter()
             .flat_map(|&(y, dir, lo, hi)| (lo..=hi).map(move |x| (x, y, dir, Misc::None)))
-            .filter(|&(x, y, ..)| ![raw_head, other_head, exit].contains(&(x, y)))
+            .filter(|&(x, y, ..)| (x, y) != exit && heads.iter().all(|&(c, _)| c != (x, y)))
             .collect();
         let keepout = [raw_over, other_over];
 
@@ -3986,16 +4054,17 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         structure.extend(belt_cells(&belts));
         let mut reserved = structure.clone();
         reserved.extend(keepout);
-        reserved.extend([raw_head, other_head, exit]);
+        reserved.extend(heads.iter().map(|&(c, _)| c));
+        reserved.insert(exit);
         for &(ax, ay, _) in &asm {
             reserved.extend(all_perim_set(ax, ay, s));
         }
         let free = available_cells(s, &reserved);
-        if free.len() < 3 {
+        if free.len() <= heads.len() {
             continue;
         }
-        let markers = rng.sample(&free, 3);
-        let (sources, sink_pos) = (&markers[..2], markers[2]);
+        let markers = rng.sample(&free, heads.len() + 1);
+        let (sources, sink_pos) = (&markers[..heads.len()], markers[heads.len()]);
 
         let mut taken = structure;
         taken.extend(keepout);
@@ -4005,7 +4074,7 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
             s,
             taken,
             sources,
-            &[(raw_head, lanes[0].1), (other_head, lanes[1].1)],
+            &heads,
             sink_pos,
             exit,
             lanes[2].1,
@@ -4030,7 +4099,7 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
         for path in &paths {
             place_belts(&mut world, path);
         }
-        for ((&item, &pos), &dir) in [raw, *other].iter().zip(sources).zip(&source_dirs) {
+        for ((&(item, ..), &pos), &dir) in lane_feeds.iter().zip(sources).zip(&source_dirs) {
             place_marker(&mut world, pos, Item::Source, dir, item as i64);
         }
         place_marker(
@@ -4069,17 +4138,19 @@ fn build_direct_insert_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactory> {
 /// Build an INTERMEDIATE_BELT_2IN factory — two crafting stages joined by a
 /// belt. A [`TwoStage`] recipe is built as one packed row: 1..n-1 machines
 /// crafting the intermediate X, then the product machines. Along the north
-/// face, a lane carries X's raw ingredient to the X machines and a second
-/// lane the product's other ingredient to the product machines (2-3 plain
-/// inserters each). Along the south face, the X machines drop X through 1-3
+/// face, a lane carries X's ingredients to the X machines and a second
+/// lane the product's other ingredients to the product machines (2-3 plain
+/// inserters each); a lane with two ingredients carries one per belt lane,
+/// from a head at its outer end of the row side-loaded from both flanks, one
+/// source route each. Along the south face, the X machines drop X through 1-3
 /// inserters onto a belt running on under the product machines, whose three
 /// south slots split between 1-2 plain inserters taking X and 1-2
 /// long-handed inserters reaching over the belt onto an output lane beyond.
 ///
-/// When X's raw ingredient is also the product's other ingredient, one source
-/// feeds both north lanes instead: a splitter set over the boundary between
-/// the stages, its two outputs curving into lanes that run away from each
-/// other over the X and the product machines.
+/// When X's one ingredient is also the product's only other ingredient, one
+/// source feeds both north lanes instead: a splitter set over the boundary
+/// between the stages, its two outputs curving into lanes that run away from
+/// each other over the X and the product machines.
 ///
 /// The north and output lanes' directions are drawn per seed, the sources
 /// and sink sit at any free cells wired up by [`wire_markers`], and the world
@@ -4102,22 +4173,24 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
             product_key,
             product,
             x_key,
-            x,
-            other,
-            ..
+            raw,
+            others,
         } = stages;
-        let raw = x.consumes.first().0;
-        let shared = raw == *other;
+        let shared = !raw.is_two() && raw == others;
+        // A side-loaded lane's head needs a free column past its end of the
+        // row.
+        let (west, east) = (i64::from(raw.is_two()), i64::from(others.is_two()));
         let gap = rng.randint(0, 1);
-        let n_asm = (s + gap) / (3 + gap);
+        let n_asm = (s - west - east + gap) / (3 + gap);
         if n_asm < 2 {
             continue;
         }
         let n_x = rng.randint(1, n_asm - 1);
         let row_w = 3 * n_asm + gap * (n_asm - 1);
-        let ax0 = rng.randint(0, s - row_w);
-        // A shared source's splitter and its feed tiles need two more rows.
-        let ay = rng.randint(if shared { 4 } else { 2 }, s - 6);
+        let ax0 = rng.randint(west, s - east - row_w);
+        // A shared source's splitter and its feed tiles need two more rows, a
+        // side-loaded head's outer flank one.
+        let ay = rng.randint(if shared { 4 } else { 2 + west.max(east) }, s - 6);
         let (top_y, mid_y, out_y) = (ay - 2, ay + 4, ay + 5);
 
         let mut asm: Vec<(i64, Item)> = Vec::new();
@@ -4180,6 +4253,14 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
         if lanes.len() < 3 {
             continue;
         }
+        // A side-loaded lane gains a head tile at its outer end of the row:
+        // between the two lanes its flank feeds would have no way in.
+        if raw.is_two() {
+            lanes[0] = (top_y, Direction::East, lanes[0].2 - 1, lanes[0].3);
+        }
+        if others.is_two() {
+            lanes[1] = (top_y, Direction::West, lanes[1].2, lanes[1].3 + 1);
+        }
         // Every X machine sits west of every product machine, so any column
         // boundary between the two north lanes' taps can take the splitter.
         let splitter = shared.then(|| {
@@ -4191,9 +4272,9 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
                 [(sx, top_y - 2), (sx + 1, top_y - 2)],
             )
         });
-        // A lane's first tile is its head (the last tile of a source route)
-        // and its last tile the output exit (the first of the sink route); the
-        // cell past an input lane's last tile is its overshoot.
+        // A lane's first tile is its head (the last tile of a lone source
+        // route) and its last tile the output exit (the first of the sink
+        // route); the cell past an input lane's last tile is its overshoot.
         let ends = |&(y, dir, lo, hi): &(i64, Direction, i64, i64)| {
             if dir == Direction::East {
                 ((lo, y), (hi, y), (hi + 1, y))
@@ -4204,15 +4285,21 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
         let (raw_head, _, raw_over) = ends(&lanes[0]);
         let (other_head, _, other_over) = ends(&lanes[1]);
         let (_, exit, _) = ends(&lanes[2]);
+        let mut lane_feeds = raw.feeds(rng, raw_head, lanes[0].1);
+        lane_feeds.extend(others.feeds(rng, other_head, lanes[1].1));
         // The intermediate belt flows from the X machines on to the product
         // machines, which all sit east of them.
         lanes.push((mid_y, Direction::East, mid_lo, mid_hi));
         // Tiles a marker route owns; a shared source's lane heads are the
         // splitter's outputs instead.
-        let route_ends = if shared {
+        let route_ends: Vec<Cell> = if shared {
             vec![exit]
         } else {
-            vec![raw_head, other_head, exit]
+            lane_feeds
+                .iter()
+                .map(|&(_, c, _)| c)
+                .chain([exit])
+                .collect()
         };
         let belts: Vec<UgPlacement> = lanes
             .iter()
@@ -4242,14 +4329,14 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
         }
         let mut reserved = structure.clone();
         reserved.extend(keepout);
-        reserved.extend([raw_head, other_head, exit]);
+        reserved.extend(&route_ends);
         if let Some((_, feeds)) = splitter {
             reserved.extend(feeds);
         }
         for &(ax, _) in &asm {
             reserved.extend(all_perim_set(ax, ay, s));
         }
-        let n_sources = if shared { 1 } else { 2 };
+        let n_sources = if shared { 1 } else { lane_feeds.len() };
         let free = available_cells(s, &reserved);
         if free.len() <= n_sources {
             continue;
@@ -4268,7 +4355,7 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
                 taken.insert(feeds[1 - k]);
                 vec![(feeds[k], Direction::South)]
             }
-            None => vec![(raw_head, lanes[0].1), (other_head, lanes[1].1)],
+            None => lane_feeds.iter().map(|&(_, c, d)| (c, d)).collect(),
         };
         let Some((source_dirs, paths, sink_dir)) = wire_markers(
             rng,
@@ -4306,7 +4393,7 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
         for path in &paths {
             place_belts(&mut world, path);
         }
-        for ((&item, &pos), &dir) in [raw, *other].iter().zip(sources).zip(&source_dirs) {
+        for ((&(item, ..), &pos), &dir) in lane_feeds.iter().zip(sources).zip(&source_dirs) {
             place_marker(&mut world, pos, Item::Source, dir, item as i64);
         }
         place_marker(
@@ -6267,13 +6354,12 @@ mod tests {
                 assert!(tp > 0.0, "size={size} seed={seed}");
                 assert_eq!(unreachable, 0, "size={size} seed={seed}");
 
-                let splitters = count_entity(&f.world, Item::Splitter);
-                assert_eq!(
-                    count_entity(&f.world, Item::Source) + splitters / 2,
-                    2,
-                    "size={size} seed={seed}"
-                );
-                if splitters > 0 {
+                if count_entity(&f.world, Item::Splitter) > 0 {
+                    assert_eq!(
+                        count_entity(&f.world, Item::Source),
+                        1,
+                        "size={size} seed={seed}"
+                    );
                     shared += 1;
                 } else {
                     split += 1;
@@ -6307,6 +6393,120 @@ mod tests {
             }
         }
         assert!(shared > 0 && split > 0, "shared={shared} split={split}");
+    }
+
+    #[test]
+    fn test_two_stage_lessons_cover_wide_recipes() {
+        // Of every (product, intermediate) pair a depth-2 trial can ask for —
+        // a recipe with a crafted ingredient — the two-stage lessons draw
+        // those of a two- or three-ingredient product whose intermediate
+        // takes one or two ingredients.
+        let crafted = trial_recipes();
+        let asked: HashSet<(Item, Item)> = all_recipes()
+            .iter()
+            .flat_map(|(key, r)| r.consumes.iter().map(move |&(i, _)| (*key, i)))
+            .filter(|(_, i)| crafted.contains_key(i))
+            .collect();
+        let drawn: HashSet<(Item, Item)> = two_stage_recipes()
+            .unwrap()
+            .iter()
+            .map(|t| (t.product_key, t.x_key))
+            .collect();
+        // (pairs, products, intermediates)
+        let tally = |pairs: &HashSet<(Item, Item)>| {
+            let products: HashSet<Item> = pairs.iter().map(|p| p.0).collect();
+            let intermediates: HashSet<Item> = pairs.iter().map(|p| p.1).collect();
+            (pairs.len(), products.len(), intermediates.len())
+        };
+        assert!(drawn.is_subset(&asked));
+        assert_eq!(tally(&asked), (236, 124, 50));
+        assert_eq!(tally(&drawn), (115, 79, 22));
+
+        // Every build is a drawn pair that flows with no orphans, powered by
+        // its own poles, from one source per ingredient of either stage (a
+        // splitter standing in for the second of a shared pair); and erasing
+        // any source or the intermediate machines zeroes throughput.
+        for kind in [LessonKind::DirectInsert2In, LessonKind::IntermediateBelt2In] {
+            // (product ingredients, intermediate ingredients) of each build.
+            let mut shapes: HashSet<(usize, usize)> = HashSet::new();
+            for (size, seeds) in [(18usize, 100u64), (32, 40)] {
+                let mut built = 0;
+                for seed in 0..seeds {
+                    let Some(f) = build_factory(size, kind, seed, true) else {
+                        continue;
+                    };
+                    built += 1;
+                    let ctx = format!("{kind:?} size={size} seed={seed}");
+                    let (tp, unreachable) = tp_unreachable(&f.world);
+                    assert!(tp > 0.0 && f.max_throughput > 0.0, "{ctx}");
+                    assert_eq!(unreachable, 0, "{ctx}");
+
+                    let power = PowerMap::of(&f.world);
+                    let anchor_of = unit_anchors(&f.world);
+                    let mut sink_item = None;
+                    let mut sources: Vec<(usize, usize, Item)> = Vec::new();
+                    let mut asm_tiles: Vec<(usize, usize, Item)> = Vec::new();
+                    for x in 0..size {
+                        for y in 0..size {
+                            let entity = f.world.entity_at(x, y);
+                            if entity.is_some_and(Item::needs_power)
+                                && !anchor_of.contains_key(&(x, y))
+                            {
+                                assert!(power.powers(&f.world, x, y), "{ctx} ({x},{y})");
+                            }
+                            let item = f.world.item_at(x, y);
+                            match entity {
+                                Some(Item::Sink) => sink_item = item,
+                                Some(Item::Source) => sources.push((x, y, item.unwrap())),
+                                Some(Item::AssemblingMachine1) => {
+                                    asm_tiles.push((x, y, item.unwrap()));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let product = sink_item.unwrap();
+                    let x_item = asm_tiles
+                        .iter()
+                        .map(|t| t.2)
+                        .find(|&recipe| recipe != product)
+                        .unwrap();
+                    assert!(drawn.contains(&(product, x_item)), "{ctx}");
+                    let ingredients = |item: Item| -> Vec<Item> {
+                        let recipe = crate::types::get_recipe(item).unwrap();
+                        recipe.consumes.iter().map(|&(i, _)| i).collect()
+                    };
+                    shapes.insert((ingredients(product).len(), ingredients(x_item).len()));
+                    let mut expected = ingredients(x_item);
+                    expected.extend(ingredients(product).into_iter().filter(|&i| i != x_item));
+                    expected.sort_by_key(|&i| i as usize);
+                    if count_entity(&f.world, Item::Splitter) > 0 {
+                        expected.dedup();
+                    }
+                    let mut fed: Vec<Item> = sources.iter().map(|s| s.2).collect();
+                    fed.sort_by_key(|&i| i as usize);
+                    assert_eq!(fed, expected, "{ctx}");
+
+                    for &(x, y, _) in &sources {
+                        let mut crippled = f.world.clone();
+                        crippled.set(x, y, Channel::Entities, 0);
+                        assert_eq!(tp_unreachable(&crippled).0, 0.0, "{ctx} ({x},{y})");
+                    }
+                    let mut stage_one = f.world.clone();
+                    for &(x, y, recipe) in &asm_tiles {
+                        if recipe == x_item {
+                            stage_one.set(x, y, Channel::Entities, 0);
+                        }
+                    }
+                    assert_eq!(tp_unreachable(&stage_one).0, 0.0, "{ctx}");
+                }
+                assert!(
+                    built * 20 >= seeds * 19,
+                    "{kind:?} size={size}: only {built}/{seeds} built"
+                );
+            }
+            assert_eq!(shapes.len(), 4, "{kind:?}: {shapes:?}");
+        }
     }
 
     #[test]
