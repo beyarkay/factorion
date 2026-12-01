@@ -196,14 +196,17 @@ def check(_a) -> None:
             x, y = pts[-1]
             line += f" | {e['metric']} {y:.3f} at {x / 1e6:.2f}M"
         if e["baseline"] and pts:
-            _, base = _history(api, e["baseline"], [e["metric"]])
-            deltas = [(x, y - b) for x, y in pts if (b := _at(base, e["metric"], x)) is not None]
+            if e["baseline"] == "self":
+                deltas = [(x, y - pts[0][1]) for x, y in pts]
+            else:
+                _, base = _history(api, e["baseline"], [e["metric"]])
+                deltas = [(x, y - b) for x, y in pts if (b := _at(base, e["metric"], x)) is not None]
             if deltas:
                 line += " | vs base " + " ".join(f"{d:+.3f}@{x / 1e6:.1f}M" for x, d in deltas[-4:])
                 delta, at = _parse_kill(e["kill"])
                 if deltas[-1][0] >= at and deltas[-1][1] < delta:
                     line += f"  <<< KILL RULE HIT ({e['kill']}): kill pod {e['pod']} unless the note says why not"
-            mine, theirs = _speed(api, e["run"]), _speed(api, e["baseline"])
+            mine, theirs = _speed(api, e["run"]), e["baseline"] != "self" and _speed(api, e["baseline"])
             if mine and theirs and mine < 0.8 * theirs:
                 line += f"  <<< SLOW {mine:.0f}/s vs base {theirs:.0f}/s (data-bound or a slower GPU)"
         print(line)
@@ -303,7 +306,10 @@ def main() -> None:
     lp = sub.add_parser("launch")
     lp.add_argument("pr", type=int)
     lp.add_argument("cmd", help='everything after "/ci ", e.g. "sft --num-samples 5M"')
-    lp.add_argument("--baseline", required=True, help="W&B run to compare against at matched x ('' for none)")
+    lp.add_argument(
+        "--baseline", required=True,
+        help="W&B run to compare against at matched x; 'self' for the run's own first eval (a continuation); '' for none",
+    )
     lp.add_argument("--metric", required=True)
     lp.add_argument("--kill", required=True, help="DELTA@X: kill once x >= X and run - baseline < DELTA, e.g. -0.05@2M")
     lp.add_argument("--family", required=True, help="idea family, for the two-flat-runs warning")
