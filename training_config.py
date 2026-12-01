@@ -139,6 +139,9 @@ class RlArgs(SharedArgs):
     tile_cost_scale: float = 0.01
     """strength of the multiplicative discount on the reward per tile built:
     of two builds with one throughput, the smaller wins"""
+    repair_power: bool = True
+    """power every build's unpowered machines (`denoise.repower`) before it is
+    scored, so a best build teaches where its poles go"""
     ema_decay: float = 0.95
     """per-iteration decay of the weight EMA that is evaluated and
     checkpointed: the raw weights' eval swings by several points between

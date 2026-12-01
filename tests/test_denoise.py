@@ -22,6 +22,7 @@ from denoise import (  # noqa: E402
     legalize,
     noise_tokens,
     part_map,
+    repower,
     run_denoise_eval,
     score_world,
     state_to_tokens,
@@ -180,6 +181,16 @@ def test_start_tokens_are_what_the_first_pass_sees():
     net.register_forward_pre_hook(lambda _, args: seen.append(args[0]))
     generate(net, cond, steps=2, refine=0, start=(state_to_tokens(solved), mask))
     assert torch.equal(seen[0][:, 0][mask], solved[:, 0][mask])
+
+
+def test_repower_powers_a_factory_stripped_of_its_poles():
+    factory = _factory(size=15, kind=LessonKind.OPPOSITE_SIDES_1IN, seed=0)
+    world = factory.world_CWH.numpy().copy()
+    world[:4, world[0] == str2ent("medium_electric_pole").value] = 0
+    assert score_world(world, factory.max_throughput, 0.0)["thput_raw"] == 0
+    fixed = repower(world)
+    assert score_world(fixed, factory.max_throughput, 0.0)["thput"] == pytest.approx(1.0)
+    assert repower(fixed) is fixed
 
 
 def test_built_tiles_counts_only_what_was_built():

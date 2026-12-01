@@ -489,6 +489,20 @@ def legalize(cond_CWH: np.ndarray, typ: np.ndarray, recipe: np.ndarray, part: np
     return world
 
 
+def repower(world_CWH: np.ndarray) -> np.ndarray:
+    """The world with medium poles added by the lesson generators' own placer
+    until every machine has power; unchanged when it already has, or when the
+    poles don't fit."""
+    if not count_unpowered(torch.from_numpy(world_CWH)):
+        return world_CWH
+    powered = factorion_rs.py_place_poles(np.ascontiguousarray(world_CWH.transpose(1, 2, 0)).astype(np.int64))
+    if powered is None:
+        return world_CWH
+    world = np.ascontiguousarray(np.asarray(powered).transpose(2, 0, 1)).astype(world_CWH.dtype)
+    refresh_power(torch.from_numpy(world))
+    return world
+
+
 def entity_cost(world_CWH: np.ndarray, cost_scale: float) -> tuple[float, float]:
     """(entity_cost, cost_efficiency): each entity's unit cost summed over the
     world, and the multiplicative discount the reward applies for it."""
