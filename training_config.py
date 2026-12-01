@@ -52,7 +52,7 @@ def wsd_multiplier(
 class SharedArgs:
     """Defaults common to RL (`RlArgs`) and SFT (`SftArgs`)."""
 
-    seed: int = 1
+    seed: int = 2
     """seed of the experiment"""
     size: int = 18
     """the width and height of the factory grid"""
