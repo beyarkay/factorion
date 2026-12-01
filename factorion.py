@@ -210,6 +210,9 @@ FULL_FACTORY_KINDS: tuple["LessonKind", ...] = (
     LessonKind.MIRRORED_2IN,
     LessonKind.REACH_OVER_3IN,
     LessonKind.REACH_OVER_4IN,
+    LessonKind.RECIPE_TREE_DEPTH_2,
+    LessonKind.RECIPE_TREE_DEPTH_3,
+    LessonKind.RECIPE_TREE_DEPTH_4,
     *(k for k in LessonKind if LESSON_IS_TRIAL[k]),
 )
 # FACTORION_TRAIN_ALL_KINDS restores every kind: the test suite trains at grid
