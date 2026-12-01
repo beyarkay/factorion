@@ -66,10 +66,11 @@ def _signature(args: RlArgs) -> str:
 def _factories(args: RlArgs) -> Iterator[tuple[Optional[LessonKind], Factory, Factory, str]]:
     """Fresh training (kind, factory, task, pool) forever, kinds drawn
     uniformly. The task is what gets built and `pool` names its rollout/
-    block: a trial (`"trial_"`); several lessons packed on one grid
-    (`sft.packed_factory`, `pack_frac` of the lessons, `"pack_"`, no kind) or
-    one made tight (`sft.wrapped`, `wrap_frac`, `"wrap_"`), each with up to
-    three of its own tiles walled; or else the lesson itself (`""`), squeezed
+    block: a trial (`"trial_"`); several lessons packed on one grid and built
+    from their markers on the whole of it (`sft.packed_factory` then
+    `sft.opened`, `pack_frac` of the lessons, `"pack_"`, no kind); one made
+    tight (`sft.wrapped`, `wrap_frac`, `"wrap_"`) with up to three of its own
+    tiles walled; or else the lesson itself (`""`), squeezed
     (`sft.squeezed`, `squeeze_frac`, `"squeezed_"`) or given the whole grid
     (`sft.opened`, `open_frac`, `"open_"`)."""
     rng = random.Random(args.seed)
@@ -90,7 +91,9 @@ def _factories(args: RlArgs) -> Iterator[tuple[Optional[LessonKind], Factory, Fa
         if factory is None:
             continue
         task = factory
-        if pool in ("pack_", "wrap_"):
+        if pool == "pack_":
+            task = opened(factory)
+        elif pool == "wrap_":
             task = squeezed(factory, 0, rng.randint(0, 3), seed) or factory
         elif pool == "" and room < args.squeeze_frac:
             if less := squeezed(factory, rng.randint(0, 3), rng.randint(0, 6), seed):
@@ -206,6 +209,7 @@ def train_rl(args: RlArgs):
     }
     tight_evals["open"] = [(s, k, opened(f)) for s, k, f in eval_factories[::4] if not LESSON_IS_TRIAL[k]]
     tight_evals |= build_tight_factories(gen)
+    tight_evals["pack_open"] = [(s, k, opened(f)) for s, k, f in tight_evals["pack"]]
     G = args.group_size
     steps_per_iter = args.groups * G * gen.gen_steps
     num_iterations = max(1, args.total_timesteps // steps_per_iter)

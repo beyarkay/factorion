@@ -131,9 +131,9 @@ class RlArgs(SharedArgs):
     wrap_frac: float = 0.15
     """fraction of lessons made tight (`sft.wrapped`) with up to three of
     their own tiles walled, so the reference no longer fits its region"""
-    pack_frac: float = 0.25
+    pack_frac: float = 0.35
     """fraction of lessons that are several packed on one grid
-    (`sft.packed_factory`), walled the same way"""
+    (`sft.packed_factory`), built from their markers on the whole grid"""
     archive_size: int = 16384
     """best builds kept for replay, oldest dropped first (0 = none): a build
     that matches its reference is otherwise trained toward once and lost"""

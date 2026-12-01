@@ -68,6 +68,7 @@ def test_packed_and_wrapped_tasks_join_the_stream_in_their_own_pools():
         assert (kind is None) == (pool == "pack_") and task.max_throughput == factory.max_throughput
         if pool == "pack_":
             assert (task.world_CWH[Channel.ENTITIES.value] == str2ent("sink").value).sum() >= 2
+            assert bool((task.world_CWH[Channel.FOOTPRINT.value] != 0).all())
 
 
 def test_rl_trains_a_denoiser_checkpoint(tmp_path):
