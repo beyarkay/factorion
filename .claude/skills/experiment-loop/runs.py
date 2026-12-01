@@ -189,7 +189,8 @@ def check(_a) -> None:
             state, rows = _history(api, e["run"], [e["metric"]])
         except wandb.errors.CommError:
             age = (datetime.now(timezone.utc) - datetime.fromisoformat(e["launched"])).total_seconds() / 60
-            stuck = f"  <<< STUCK? {age:.0f} min: `/ci pods`, then kill and relaunch" if age > 15 else ""
+            # CI itself waits 15 min for a cold image pull (ci/runpod_api.py).
+            stuck = f"  <<< STUCK? {age:.0f} min: `/ci pods`, then kill and relaunch" if age > 25 else ""
             print(f"#{e['pr']} {e['run']} [{e['family']}] not in W&B yet ({age:.0f} min){stuck}")
             continue
         line = f"#{e['pr']} {e['run']} [{e['family']}] {state}"
