@@ -5534,33 +5534,62 @@ fn inward_normals(cell: Cell, s: i64) -> Vec<Direction> {
     dirs
 }
 
-/// Walk `recipe`'s ingredient tree: every expandable ingredient occurrence
-/// (one with a recipe) above the depth `cap` flips a coin to
-/// be replaced by its own sub-ingredients; occurrences at the cap always stay
-/// leaves. Unexpanded leaves accumulate into `frontier` (deduped, discovery
-/// order — one source marker per unique item) and `deepest` tracks the
-/// deepest leaf level, so the caller can insist the draw actually reached its
-/// target depth. `level` is the depth of this recipe's ingredients (the
-/// sink's direct ingredients sit at level 1).
-fn walk_recipe_frontier(
-    recipe: &Recipe,
-    level: usize,
-    cap: usize,
-    rng: &mut Rng,
-    index: &HashMap<Item, Recipe>,
-    frontier: &mut Vec<Item>,
-    deepest: &mut usize,
-) {
-    for &(ing, _) in recipe.consumes.iter() {
-        if let Some(sub_recipe) = index.get(&ing) {
-            if level < cap && rng.choice_index(2) == 0 {
-                walk_recipe_frontier(sub_recipe, level + 1, cap, rng, index, frontier, deepest);
-                continue;
+/// A recipe and how each of its ingredients arrives: crafted by a sub-tree,
+/// or (`None`) raw from a source.
+struct RecipeTree {
+    item: Item,
+    recipe: Recipe,
+    inputs: Vec<(Item, Option<RecipeTree>)>,
+}
+
+impl RecipeTree {
+    /// Walk `item`'s ingredient tree: every expandable ingredient occurrence
+    /// (one with a recipe) above the depth `cap` flips a coin to be replaced
+    /// by its own sub-ingredients; occurrences at the cap always stay raw.
+    /// `level` is the depth of this recipe's ingredients (the sink's direct
+    /// ingredients sit at level 1).
+    fn sample(
+        item: Item,
+        level: usize,
+        cap: usize,
+        rng: &mut Rng,
+        index: &HashMap<Item, Recipe>,
+    ) -> Option<Self> {
+        let recipe = index.get(&item)?.clone();
+        let inputs = recipe
+            .consumes
+            .iter()
+            .map(|&(ing, _)| {
+                let expand = index.contains_key(&ing) && level < cap && rng.choice_index(2) == 0;
+                let sub = expand
+                    .then(|| Self::sample(ing, level + 1, cap, rng, index))
+                    .flatten();
+                (ing, sub)
+            })
+            .collect();
+        Some(Self {
+            item,
+            recipe,
+            inputs,
+        })
+    }
+
+    /// The deepest raw ingredient's level, so a caller can insist the draw
+    /// actually reached its target depth.
+    fn depth(&self) -> usize {
+        let below = self.inputs.iter().filter_map(|(_, sub)| sub.as_ref());
+        1 + below.map(Self::depth).max().unwrap_or(0)
+    }
+
+    /// The raw ingredients, deduped in discovery order — one source marker
+    /// per unique item.
+    fn frontier(&self, frontier: &mut Vec<Item>) {
+        for (ing, sub) in &self.inputs {
+            match sub {
+                Some(sub) => sub.frontier(frontier),
+                None if !frontier.contains(ing) => frontier.push(*ing),
+                None => {}
             }
-        }
-        *deepest = (*deepest).max(level);
-        if !frontier.contains(&ing) {
-            frontier.push(ing);
         }
     }
 }
@@ -5568,7 +5597,7 @@ fn walk_recipe_frontier(
 /// Build a TRIAL_RECIPE_TREE_DEPTH_`depth` trial: an RL-only scenario with no
 /// reference solution (see [`LessonKind::is_trial`]). A random craftable
 /// item whose recipe tree is at least `depth` deep becomes the sink; its
-/// ingredient tree is walked with [`walk_recipe_frontier`] (capped at
+/// ingredient tree is walked with [`RecipeTree::sample`] (capped at
 /// `depth`, rejected unless the deepest leaf lands exactly on `depth`, so
 /// each kind is a distinct difficulty rung), and each unique frontier item
 /// becomes a source. Nothing else is placed — the factory in between is the
@@ -5594,59 +5623,72 @@ fn trial_recipes() -> HashMap<Item, Recipe> {
         .collect()
 }
 
-fn build_recipe_tree_trial(size: usize, rng: &mut Rng, depth: usize) -> Option<BuiltFactory> {
-    let s = size as i64;
-    let index = trial_recipes();
-    // Deterministic candidate order: filter all_recipes() rather than
-    // iterating the index (HashMap order varies run to run).
-    let sinks: Vec<Item> = all_recipes()
-        .iter()
-        .map(|(i, _)| *i)
-        .filter(|&i| recipe_tree_depth(i, &index) >= depth)
-        .collect();
-    // Below 2×2 an edge marker has no in-grid working cell.
-    if sinks.is_empty() || s < 2 {
-        return None;
-    }
-    let edge_cells: Vec<Cell> = available_cells(s, &HashSet::new())
-        .into_iter()
-        .filter(|&(x, y)| x == 0 || x == s - 1 || y == 0 || y == s - 1)
-        .collect();
+/// An edge marker: `(position, facing, carried item, is_source)`.
+type Marker = (Cell, Direction, Item, bool);
 
-    let mut count = (500).max(size * size * 16);
-    while count > 0 {
-        count -= 1;
+/// What a recipe-tree trial of one depth draws its sink, tree and markers
+/// from.
+struct TrialDraw {
+    s: i64,
+    depth: usize,
+    index: HashMap<Item, Recipe>,
+    sinks: Vec<Item>,
+    edge_cells: Vec<Cell>,
+}
 
-        let sink_item = sinks[rng.choice_index(sinks.len())];
-        let recipe = index.get(&sink_item)?;
-        let max_throughput = recipe.produces_rate(sink_item).filter(|&r| r > 0.0)?
-            * Item::AssemblingMachine1.flow_rate()
-            / recipe.crafting_time;
-
-        let mut frontier: Vec<Item> = Vec::new();
-        let mut deepest = 0;
-        walk_recipe_frontier(recipe, 1, depth, rng, &index, &mut frontier, &mut deepest);
-        if deepest != depth {
-            continue;
+impl TrialDraw {
+    fn new(s: i64, depth: usize) -> Option<Self> {
+        let index = trial_recipes();
+        // Deterministic candidate order: filter all_recipes() rather than
+        // iterating the index (HashMap order varies run to run).
+        let sinks: Vec<Item> = all_recipes()
+            .iter()
+            .map(|(i, _)| *i)
+            .filter(|&i| recipe_tree_depth(i, &index) >= depth)
+            .collect();
+        // Below 2×2 an edge marker has no in-grid working cell.
+        if sinks.is_empty() || s < 2 {
+            return None;
         }
+        let edge_cells: Vec<Cell> = available_cells(s, &HashSet::new())
+            .into_iter()
+            .filter(|&(x, y)| x == 0 || x == s - 1 || y == 0 || y == s - 1)
+            .collect();
+        Some(Self {
+            s,
+            depth,
+            index,
+            sinks,
+            edge_cells,
+        })
+    }
 
-        // Sink first, then one source per frontier item, each on its own
-        // random edge tile with a free inward working cell; both cells are
-        // reserved so markers never sit on (or share) each other's access.
+    /// A random sink's recipe tree, `None` unless its deepest chain is
+    /// exactly `depth` stages.
+    fn tree(&self, rng: &mut Rng) -> Option<RecipeTree> {
+        let sink_item = self.sinks[rng.choice_index(self.sinks.len())];
+        let tree = RecipeTree::sample(sink_item, 1, self.depth, rng, &self.index)?;
+        (tree.depth() == self.depth).then_some(tree)
+    }
+
+    /// The sink first, then one source per frontier item, each on its own
+    /// random edge tile with a free inward working cell; both cells are
+    /// reserved so markers never sit on (or share) each other's access.
+    fn markers(&self, rng: &mut Rng, tree: &RecipeTree) -> Option<Vec<Marker>> {
+        let mut frontier: Vec<Item> = Vec::new();
+        tree.frontier(&mut frontier);
         let mut occupied: HashSet<Cell> = HashSet::new();
-        // (position, facing, carried item, is_source)
-        let mut markers: Vec<(Cell, Direction, i64, bool)> = Vec::new();
-        let mut ok = true;
+        let mut markers: Vec<Marker> = Vec::new();
         for (item, is_source) in
-            std::iter::once((sink_item, false)).chain(frontier.iter().map(|&i| (i, true)))
+            std::iter::once((tree.item, false)).chain(frontier.iter().map(|&i| (i, true)))
         {
             let mut placed = false;
             for _ in 0..20 {
-                let cell = edge_cells[rng.choice_index(edge_cells.len())];
+                let cell = self.edge_cells[rng.choice_index(self.edge_cells.len())];
                 if occupied.contains(&cell) {
                     continue;
                 }
-                let normals = inward_normals(cell, s);
+                let normals = inward_normals(cell, self.s);
                 let inward = normals[rng.choice_index(normals.len())];
                 let (dx, dy) = inward.delta();
                 let work = (cell.0 + dx, cell.1 + dy);
@@ -5659,23 +5701,39 @@ fn build_recipe_tree_trial(size: usize, rng: &mut Rng, depth: usize) -> Option<B
                 let dir = if is_source { inward } else { inward.opposite() };
                 occupied.insert(cell);
                 occupied.insert(work);
-                markers.push((cell, dir, item as i64, is_source));
+                markers.push((cell, dir, item, is_source));
                 placed = true;
                 break;
             }
             if !placed {
-                ok = false;
-                break;
+                return None;
             }
         }
-        if !ok {
+        Some(markers)
+    }
+}
+
+fn build_recipe_tree_trial(size: usize, rng: &mut Rng, depth: usize) -> Option<BuiltFactory> {
+    let draw = TrialDraw::new(size as i64, depth)?;
+
+    let mut count = (500).max(size * size * 16);
+    while count > 0 {
+        count -= 1;
+
+        let Some(tree) = draw.tree(rng) else {
             continue;
-        }
+        };
+        let max_throughput = tree.recipe.produces_rate(tree.item).filter(|&r| r > 0.0)?
+            * Item::AssemblingMachine1.flow_rate()
+            / tree.recipe.crafting_time;
+        let Some(markers) = draw.markers(rng, &tree) else {
+            continue;
+        };
 
         let mut world = World::empty(size, size);
-        for &(pos, dir, item_value, is_source) in &markers {
+        for &(pos, dir, item, is_source) in &markers {
             let ent = if is_source { Item::Source } else { Item::Sink };
-            place_marker(&mut world, pos, ent, dir, item_value);
+            place_marker(&mut world, pos, ent, dir, item as i64);
         }
 
         // Not via finish(): there is no solved world to simulate a reference
