@@ -14,6 +14,7 @@ Usage:
     python rl.py --start-from <sft run id or .pt> --total-timesteps 3000000
 """
 
+import copy
 import os
 import random
 import time
@@ -25,7 +26,7 @@ import torch.optim as optim
 import tqdm
 import tyro
 
-from denoise import CH_PART, generate, legalize, load_denoiser, score_world, world_to_state
+from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, score_world, world_to_state
 from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Factory, LessonKind, blank_entities
 from sft import (
     assert_device_ok,
@@ -97,7 +98,13 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     ]
     refs = [world_to_state(f.world_CWH, f.max_throughput) for kind, f in batch if not LESSON_IS_TRIAL[kind]]
     targets = {k: torch.as_tensor(np.stack(xs)).to(device) if xs else None for k, xs in (("best", best), ("refs", refs))}
-    return {"scores": scores, **targets}
+    # How unlike each other a factory's builds are: the share of its free
+    # tiles on which a build and the next one differ.
+    free = free_mask(cond).cpu().numpy().reshape(-1, G, *typ.shape[1:])
+    grouped = typ.reshape(free.shape)
+    differ = (grouped != np.roll(grouped, 1, axis=1)) & free
+    diversity = float(differ.sum() / max(free.sum(), 1))
+    return {"scores": scores, "diversity": diversity, **targets}
 
 
 def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs) -> dict:
@@ -133,6 +140,7 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
             p.setdefault("entity_cost", []).extend(s["entity_cost"] for s in group)
     for pool, p in pools.items():
         out |= {f"rollout/{pool}{k}": float(np.mean(v)) for k, v in p.items()}
+    out["rollout/diversity"] = roll["diversity"]
     return out
 
 
@@ -149,6 +157,7 @@ def train_rl(args: RlArgs):
     assert_device_ok(device)
     model = load_denoiser(resolve_checkpoint(args.start_from, args.wandb_project_name, args.wandb_entity)[0], device)
     model.amp = args.amp and device.type == "cuda"
+    ema = copy.deepcopy(model).requires_grad_(False)
     optimizer = optim.Adam(model.parameters(), lr=args.lr, eps=args.adam_epsilon)
     # Generation schedule and eval set as SFT's: eval/ at iteration 0 is the
     # base's own val/.
@@ -192,6 +201,8 @@ def train_rl(args: RlArgs):
             roll = rollout(model, batch, args, gen, generator)
             t1 = time.time()
             metrics |= update(model, optimizer, roll, args, gen)
+            with torch.no_grad():
+                torch._foreach_lerp_(list(ema.parameters()), list(model.parameters()), 1 - args.ema_decay)
             t2 = time.time()
             global_step += steps_per_iter
             metrics |= rollout_metrics(batch, roll, G)
@@ -205,7 +216,7 @@ def train_rl(args: RlArgs):
         if it % args.eval_every == 0 or it == num_iterations:
             t0 = time.time()
             # SFT's generation eval (`val/` there), keyed `eval/`.
-            metrics |= {"eval/" + k.removeprefix("val/"): v for k, v in generation_metrics(model, eval_factories, gen, device).items()}
+            metrics |= {"eval/" + k.removeprefix("val/"): v for k, v in generation_metrics(ema, eval_factories, gen, device).items()}
             metrics["perf/eval_seconds"] = time.time() - t0
             tqdm.tqdm.write(
                 f"iter {it} step {global_step} | {key} {metrics[key]:.3f} "
@@ -214,7 +225,7 @@ def train_rl(args: RlArgs):
             if metrics[key] > best:
                 best = metrics[key]
                 os.makedirs("artifacts", exist_ok=True)
-                torch.save({"arch": model.arch, "model": model.state_dict()}, ckpt_out)
+                torch.save({"arch": ema.arch, "model": ema.state_dict()}, ckpt_out)
                 pending = True
             if run is not None and pending and time.time() - t_start >= 60 * args.min_upload_minutes:
                 uploaded = upload_replacing(
@@ -226,7 +237,7 @@ def train_rl(args: RlArgs):
     if run is not None:
         run.summary[f"best_{key}"] = best
         run.finish()
-    return model
+    return ema
 
 
 if __name__ == "__main__":
