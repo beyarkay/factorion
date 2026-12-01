@@ -113,7 +113,7 @@ def _covers(item_name, source_names):
 
 class TestTrialFlags:
     def test_exactly_the_trial_kinds_are_flagged(self):
-        assert {k for k, t in LESSON_IS_TRIAL.items() if t} == set(TRIAL_KINDS)
+        assert {k for k, t in LESSON_IS_TRIAL.items() if t} == {*TRIAL_KINDS, LessonKind.TRIAL_TWO_PRODUCTS}
 
 
 class TestTrialFactory:
@@ -181,6 +181,26 @@ class TestTrialFactory:
                 seen_expanded |= set(sources) != direct
         if depth > 1:
             assert seen_expanded, "no seed ever expanded past the direct ingredients"
+
+
+class TestTwoProductsTrial:
+    def test_two_sinks_their_ingredients_and_the_pooled_ceiling(self):
+        """Markers only: two sinks of different items and one source per
+        distinct ingredient of either; nothing to blank; and the ceiling is the
+        engine's score with each sink at one assembler's rate."""
+        for seed in range(10):
+            f = build_factory(size=18, kind=LessonKind.TRIAL_TWO_PRODUCTS, seed=seed)
+            assert f is not None
+            scan = _scan_markers(f)
+            sinks = [name for *_, name, is_source in scan if not is_source]
+            sources = [name for *_, name, is_source in scan if is_source]
+            assert len(set(sinks)) == 2
+            assert sorted(sources) == sorted({i for s in sinks for i in recipes[s].consumes})
+            assert f.total_entities == 0
+            partial, _ = blank_entities(f, num_missing_entities=float("inf"))
+            assert (partial == f.world_CWH).all()
+            rates = [recipes[s].produces[s] * 0.5 / recipes[s].crafting_time for s in sinks]
+            assert f.max_throughput == pytest.approx(np.mean(np.sqrt(rates)) ** 2)
 
 
 class TestTrialSftExclusion:

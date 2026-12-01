@@ -201,6 +201,8 @@ FULL_FACTORY_KINDS: tuple["LessonKind", ...] = (
     LessonKind.SAME_SIDE_1IN,
     LessonKind.SPLITTER_1IN,
     LessonKind.MIRRORED_1IN,
+    LessonKind.TWO_FACTORIES_1IN,
+    LessonKind.SHARED_SOURCE_1IN,
     LessonKind.REACH_OVER_2IN,
     LessonKind.SHARED_BELT_2IN,
     LessonKind.UG_WEAVE_2IN,
@@ -208,8 +210,12 @@ FULL_FACTORY_KINDS: tuple["LessonKind", ...] = (
     LessonKind.DIRECT_INSERT_2IN,
     LessonKind.INTERMEDIATE_BELT_2IN,
     LessonKind.MIRRORED_2IN,
+    LessonKind.SHARED_INTERMEDIATE_2OUT,
     LessonKind.REACH_OVER_3IN,
     LessonKind.REACH_OVER_4IN,
+    LessonKind.RECIPE_TREE_DEPTH_2,
+    LessonKind.RECIPE_TREE_DEPTH_3,
+    LessonKind.RECIPE_TREE_DEPTH_4,
     *(k for k in LessonKind if LESSON_IS_TRIAL[k]),
 )
 # FACTORION_TRAIN_ALL_KINDS restores every kind: the test suite trains at grid

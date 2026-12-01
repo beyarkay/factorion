@@ -1996,3 +1996,61 @@ def test_route_belts_rebuild_from_markers(kind, seed):
     markers = (left == str2ent("source").value) | (left == str2ent("sink").value)
     assert ((left > 0) == markers).all()
     assert rs_throughput(world.permute(1, 2, 0))[0] == 0
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [LessonKind.RECIPE_TREE_DEPTH_2, LessonKind.RECIPE_TREE_DEPTH_3, LessonKind.RECIPE_TREE_DEPTH_4],
+)
+@pytest.mark.parametrize("seed", range(5))
+def test_recipe_tree_lessons_blank_down_to_a_trial(kind, seed):
+    """A recipe-tree lesson's solved world scores exactly its reference, and
+    blanks down to what a trial shows: one sink and its sources, all on the
+    grid edge, carrying no flow."""
+    size = 18
+    f = build_factory(size=size, kind=kind, seed=seed)
+    assert f is not None
+    full_tp, unreachable = rs_throughput(f.world_CWH.permute(1, 2, 0))
+    assert unreachable == 0
+    assert full_tp == pytest.approx(f.max_throughput)
+    world, removed = blank_entities(f, num_missing_entities=float("inf"))
+    assert removed == f.total_entities
+    left = world[Channel.ENTITIES.value]
+    assert (left == str2ent("sink").value).sum().item() == 1
+    assert (left == str2ent("source").value).sum().item() >= 1
+    markers = (left == str2ent("source").value) | (left == str2ent("sink").value)
+    assert ((left > 0) == markers).all()
+    xs, ys = markers.nonzero(as_tuple=True)
+    assert all(min(x, y) == 0 or max(x, y) == size - 1 for x, y in zip(xs.tolist(), ys.tolist()))
+    assert rs_throughput(world.permute(1, 2, 0))[0] == 0
+
+
+@pytest.mark.parametrize(
+    "kind,n_markers",
+    [
+        (LessonKind.TWO_FACTORIES_1IN, 4),
+        (LessonKind.SHARED_SOURCE_1IN, 3),
+        (LessonKind.SHARED_INTERMEDIATE_2OUT, 5),
+    ],
+)
+@pytest.mark.parametrize("seed", range(10))
+def test_two_product_lessons_rebuild_from_markers(kind, n_markers, seed):
+    """A two-product lesson delivers a different item to each of its two
+    sinks, scores exactly its reference, and blanks down to its markers."""
+    import factorion_rs
+    from training_config import SharedArgs
+
+    f = build_factory(size=SharedArgs.size, kind=kind, seed=seed)
+    assert f is not None
+    whc = f.world_CWH.permute(1, 2, 0)
+    deliveries = factorion_rs.py_sink_deliveries(whc.numpy().astype("int64"))
+    assert len({item for _, _, item, _ in deliveries}) == 2
+    assert all(rate > 0 for *_, rate in deliveries)
+    assert rs_throughput(whc)[0] == pytest.approx(f.max_throughput)
+
+    world, removed = blank_entities(f, num_missing_entities=float("inf"))
+    assert removed == f.total_entities
+    left = world[Channel.ENTITIES.value]
+    markers = (left == str2ent("source").value) | (left == str2ent("sink").value)
+    assert ((left > 0) == markers).all()
+    assert int(markers.sum()) == n_markers
