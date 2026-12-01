@@ -1996,3 +1996,27 @@ def test_route_belts_rebuild_from_markers(kind, seed):
     markers = (left == str2ent("source").value) | (left == str2ent("sink").value)
     assert ((left > 0) == markers).all()
     assert rs_throughput(world.permute(1, 2, 0))[0] == 0
+
+
+@pytest.mark.parametrize("kind", [LessonKind.TWO_FACTORIES_1IN, LessonKind.SHARED_SOURCE_1IN])
+@pytest.mark.parametrize("seed", range(10))
+def test_two_product_lessons_rebuild_from_markers(kind, seed):
+    """A two-product lesson delivers a different item to each of its two
+    sinks, scores exactly its reference, and blanks down to its markers."""
+    import factorion_rs
+    from training_config import SharedArgs
+
+    f = build_factory(size=SharedArgs.size, kind=kind, seed=seed)
+    assert f is not None
+    whc = f.world_CWH.permute(1, 2, 0)
+    deliveries = factorion_rs.py_sink_deliveries(whc.numpy().astype("int64"))
+    assert len({item for _, _, item, _ in deliveries}) == 2
+    assert all(rate > 0 for *_, rate in deliveries)
+    assert rs_throughput(whc)[0] == pytest.approx(f.max_throughput)
+
+    world, removed = blank_entities(f, num_missing_entities=float("inf"))
+    assert removed == f.total_entities
+    left = world[Channel.ENTITIES.value]
+    markers = (left == str2ent("source").value) | (left == str2ent("sink").value)
+    assert ((left > 0) == markers).all()
+    assert int(markers.sum()) == (3 if kind == LessonKind.SHARED_SOURCE_1IN else 4)

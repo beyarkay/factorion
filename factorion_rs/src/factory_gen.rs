@@ -3241,7 +3241,7 @@ fn build_two_rows(size: usize, rng: &mut Rng, shared: bool) -> Option<BuiltFacto
         // Every route as `(start, end, end_dir, flow onto start)`.
         let mut segments: Vec<(Cell, Cell, Direction, Direction)> = Vec::new();
         let mut markers: Vec<(Cell, Item, Direction, Item)> = Vec::new();
-        // (source's row or splitter side, the tile it feeds, flow there)
+        // Each source's (side to sit on, tile it feeds, flow there).
         let mut feeds: Vec<((Cell, Cell), Cell, Direction)> = Vec::new();
         for (i, row) in rows.iter().enumerate() {
             let Some(snk) = draw_marker(rng, beyond(i), row.exit.0, true) else {
