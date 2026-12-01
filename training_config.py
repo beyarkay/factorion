@@ -161,7 +161,7 @@ class SftArgs(SharedArgs):
     unroll: bool = True
     """also train on the model's own sampled prediction (SUNDAE's unrolled
     denoising), the input every generation step after the first sees"""
-    width: int = 128
+    width: int = 160
     """denoiser channels at full resolution; each lower level doubles them"""
     levels: int = 2
     """UNet resolutions (levels - 1 stride-2 downsamples)"""
