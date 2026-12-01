@@ -73,7 +73,9 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     its builds scored alike) and the lesson references."""
     device = next(model.parameters()).device
     G = args.group_size
-    cond = torch.as_tensor(np.stack([world_to_state(blank_entities(f)[0].numpy()) for _, f in batch]))
+    cond = torch.as_tensor(
+        np.stack([world_to_state(blank_entities(f)[0].numpy(), f.max_throughput) for _, f in batch])
+    )
     cond = cond.to(device).repeat_interleave(G, 0)
     model.eval()
     outs = [generate(model, c, gen.gen_steps, gen.gen_refine, args.temperature, generator) for c in cond.split(_CHUNK)]
@@ -85,8 +87,14 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     ]
     scores = [score_world(w, batch[i // G][1].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
-    best = [world_to_state(worlds[f * G + int(r.argmax())]) for f, r in enumerate(reward) if r.max() > r.min()]
-    refs = [world_to_state(f.world_CWH) for kind, f in batch if not LESSON_IS_TRIAL[kind]]
+    # A build is a target for the rate it achieved, whatever it was asked for.
+    best = [
+        world_to_state(worlds[i], scores[i]["thput_raw"])
+        for f, r in enumerate(reward)
+        if r.max() > r.min()
+        for i in [f * G + int(r.argmax())]
+    ]
+    refs = [world_to_state(f.world_CWH, f.max_throughput) for kind, f in batch if not LESSON_IS_TRIAL[kind]]
     targets = {k: torch.as_tensor(np.stack(xs)).to(device) if xs else None for k, xs in (("best", best), ("refs", refs))}
     return {"scores": scores, **targets}
 

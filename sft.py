@@ -11,6 +11,7 @@ Usage:
 """
 
 import copy
+import functools
 import io
 import itertools
 import json
@@ -184,8 +185,9 @@ def build_lesson(kind: LessonKind, seed: int, size: int, box_frac: float) -> Opt
     return build_factory(size=size, kind=kind, seed=seed)
 
 
-def _iter_factories(size, base_seed, worker_id, num_workers, box_frac=0.0):
-    """Yield the uint8 state of fresh lesson factories (`build_lesson`) forever.
+def _iter_factories(size, base_seed, worker_id, num_workers, box_frac=0.0, goal_drop=0.0):
+    """Yield the uint8 state of fresh lesson factories (`build_lesson`) forever,
+    each told the rate it delivers (`goal_drop` of them told nothing).
 
     Worker `w` of `num_workers` walks seeds ≡ base_seed+w (mod num_workers), so
     concurrent workers never share a factory. Kinds are drawn uniformly.
@@ -222,7 +224,8 @@ def _iter_factories(size, base_seed, worker_id, num_workers, box_frac=0.0):
                     )
             continue
         consecutive_fails[kind.name] = 0
-        yield torch.from_numpy(world_to_state(factory.world_CWH))
+        rate = 0.0 if rng.random() < goal_drop else factory.max_throughput
+        yield torch.from_numpy(world_to_state(factory.world_CWH, rate))
 
 
 class FactoryStream(IterableDataset):
@@ -244,7 +247,9 @@ class FactoryStream(IterableDataset):
         info = torch.utils.data.get_worker_info()
         worker_id = 0 if info is None else info.id
         num_workers = 1 if info is None else info.num_workers
-        for state in _iter_factories(self.size, self.base_seed, worker_id, num_workers, self.box_frac):
+        for state in _iter_factories(
+            self.size, self.base_seed, worker_id, num_workers, self.box_frac, self.args.goal_drop
+        ):
             states = state.long().expand(self.args.noise_repeats, -1, -1, -1)
             yield state, corrupt_states(states, self.args, self.prior).to(torch.uint8)
 
@@ -458,7 +463,8 @@ def val_denoise_metrics(model, val_states, args: SftArgs, device) -> dict:
 def generation_metrics(model, factories, args: SftArgs, device, records=None) -> dict:
     """val/ metrics of `run_denoise_eval`, keyed `<metric>@N` (N = chains)."""
     N = args.eval_best_of
-    roll = run_denoise_eval(
+    run = functools.partial(
+        run_denoise_eval,
         model,
         factories,
         device,
@@ -469,8 +475,8 @@ def generation_metrics(model, factories, args: SftArgs, device, records=None) ->
         cost_scale=RlArgs.entity_cost_scale,
         seed=args.seed,
         batch_chains=args.eval_batch_chains,
-        records=records,
     )
+    roll = run(records=records)
     out = {
         f"val/converged_frac@{N}": roll["converged_frac"],
         f"val/refine_steps@{N}": roll["refine_steps"],
@@ -494,6 +500,12 @@ def generation_metrics(model, factories, args: SftArgs, device, records=None) ->
         elif key.startswith("per_kind@"):
             n = key.split("@")[1]
             out |= {f"val/{kind}/thput@{n}": x for kind, x in v.items()}
+    # The same factories given no goal, and asked for more than the reference
+    # delivers: whether the model answers the goal at all.
+    for scale in (0, 2, 4):
+        r = run(goal_scale=scale)
+        out |= {f"val/goal{scale}x/{k}@{N}": r[f"{k}@{N}"] for k in ("thput", "trial_thput")}
+        out |= {f"val/goal{scale}x/tiles@{N}": r["tiles"][0], f"val/goal{scale}x/beat_frac@{N}": r["beat_frac"]}
     return out
 
 
@@ -555,7 +567,7 @@ def train_sft(args: SftArgs):
     train_seed = _TRAIN_SEED_BASE + args.seed * 100_000_000
     factories = build_eval_factories(args)
     val_states = torch.stack(
-        [torch.from_numpy(world_to_state(f.world_CWH)) for _, k, f in factories if not LESSON_IS_TRIAL[k]]
+        [torch.from_numpy(world_to_state(f.world_CWH, f.max_throughput)) for _, k, f in factories if not LESSON_IS_TRIAL[k]]
     )
 
     if args.start_from is not None:

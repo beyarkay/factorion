@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from helpers import TINY, Channel, LessonKind, blank_entities, build_factory, str2ent  # noqa: E402
 from factorion import FULL_FACTORY_KINDS, LESSON_IS_TRIAL, Factory, apply_placement_action  # noqa: E402
 from denoise import (  # noqa: E402
+    CH_GOAL,
     STATE_CHANNELS,
     DenoiserUNet,
     TYPES,
@@ -180,6 +181,17 @@ def test_start_tokens_are_what_the_first_pass_sees():
     net.register_forward_pre_hook(lambda _, args: seen.append(args[0]))
     generate(net, cond, steps=2, refine=0, start=(state_to_tokens(solved), mask))
     assert torch.equal(seen[0][:, 0][mask], solved[:, 0][mask])
+
+
+def test_the_goal_reaches_the_model_and_survives_a_step():
+    factory = _factory(size=9, kind=LessonKind.MOVE_ONE_ITEM, seed=0)
+    asked = [torch.from_numpy(world_to_state(factory.world_CWH, rate)).long()[None] for rate in (0.0, 1.0, 8.0)]
+    assert [int(s[0, CH_GOAL, 0, 0]) for s in asked] == [0, 112, 160]
+    net = DenoiserUNet(**TINY).eval()
+    logits = [net(s) for s in asked]
+    assert not torch.equal(logits[0], logits[1]) and not torch.equal(logits[1], logits[2])
+    state = tokens_to_state(asked[2], free_mask(asked[2]), *state_to_tokens(asked[2]))
+    assert torch.equal(state, asked[2])
 
 
 def test_built_tiles_counts_only_what_was_built():

@@ -147,6 +147,9 @@ class SftArgs(SharedArgs):
     noise_one_frac: float = 0.1
     """fraction of examples that are pure noise (level 1), where generation
     starts; the rest are uniform in [0, 1]"""
+    goal_drop: float = 0.1
+    """fraction of examples given no goal (the items/s their factory
+    delivers), so the model also builds without being told one"""
     unroll: bool = True
     """also train on the model's own sampled prediction (SUNDAE's unrolled
     denoising), the input every generation step after the first sees"""

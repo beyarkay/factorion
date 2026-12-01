@@ -23,7 +23,7 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
 
     def fake_score(world, *_):
         worlds.append(world)
-        return {"score": next(scores), "thput": 0.0, "entity_cost": 0.0}
+        return {"score": next(scores), "thput": 0.0, "thput_raw": 2.0, "entity_cost": 0.0}
 
     monkeypatch.setattr(rl, "score_world", fake_score)
     model = DenoiserUNet(**TINY)
@@ -31,7 +31,7 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
     stream = _factories(args)
     roll = rollout(model, [next(stream), next(stream)], args, SftArgs(gen_steps=2, gen_refine=1), None)
     assert roll["best"].shape[0] == 1
-    assert torch.equal(roll["best"][0].cpu(), torch.as_tensor(world_to_state(worlds[1])))
+    assert torch.equal(roll["best"][0].cpu(), torch.as_tensor(world_to_state(worlds[1], 2.0)))
     stats = update(model, torch.optim.Adam(model.parameters(), lr=1e-3), roll, args, SftArgs())
     assert stats["losses/raft"] > 0
 

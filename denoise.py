@@ -72,9 +72,13 @@ for _p in _BUILDABLE:
     _ENTITY_UNIT_COSTS[_p.value] = (sum(_r.total_raw.values()) + _r.total_raw_time) / _r.produces[_p.name]
     _ENTITY_FOOTPRINT_AREAS[_p.value] = _p.width * _p.height
 
-# The model's state is the world's channels plus the part map.
+# The model's state is the world's channels plus the part map and the goal:
+# the items/s the factory should deliver, the same token on every tile.
 CH_PART = _CH_POWER + 1
-STATE_CHANNELS = CH_PART + 1
+CH_GOAL = CH_PART + 1
+STATE_CHANNELS = CH_GOAL + 1
+# Goal tokens count sixteenths of an octave from 1/128 items/s; 0 is "no goal".
+_GOAL_CENTRES = tuple(range(0, 193, 16))
 
 TYPES: tuple[tuple[int, int, int], ...] = (
     (_EMPTY_ENT_ID, Direction.NONE.value, Misc.NONE.value),
@@ -158,10 +162,16 @@ def part_map(world_CWH) -> np.ndarray:
     return out
 
 
-def world_to_state(world_CWH) -> np.ndarray:
-    """(STATE_CHANNELS, W, H) uint8 model state of a valid world."""
+def goal_token(rate: float) -> int:
+    return int(np.clip(round(16 * (math.log2(rate) + 7)), 1, 255)) if rate > 0 else 0
+
+
+def world_to_state(world_CWH, rate: float = 0.0) -> np.ndarray:
+    """(STATE_CHANNELS, W, H) uint8 model state of a valid world asked to
+    deliver `rate` items/s (0: no goal given)."""
     w = np.asarray(world_CWH, dtype=np.int64)
-    return np.concatenate([w, part_map(w)[None]]).astype(np.uint8)
+    goal = np.full((1, *w.shape[1:]), goal_token(rate))
+    return np.concatenate([w, part_map(w)[None], goal]).astype(np.uint8)
 
 
 def free_mask(state):
@@ -193,6 +203,7 @@ def tokens_to_state(cond, free, typ, recipe, part, power=True):
             cond[:, _CH_FOOTPRINT].long(),
             cond[:, _CH_POWER].long(),
             part,
+            cond[:, CH_GOAL].long(),
         ],
         dim=1,
     )
@@ -300,7 +311,7 @@ class DenoiserUNet(nn.Module):
         self.stride = 2 ** (levels - 1)
         self.head_sizes = [N_TYPES, N_RECIPES, N_PARTS]
         self.part_embed = nn.Embedding(N_PARTS, embed_dim)
-        in_ch = 3 * embed_dim + len(Direction) + len(Misc) + 3
+        in_ch = 3 * embed_dim + len(Direction) + len(Misc) + 3 + len(_GOAL_CENTRES) + 1
         self.ent_embed = nn.Embedding(len(entities), embed_dim)
         self.item_embed = nn.Embedding(len(items), embed_dim)
         self.stem = nn.Conv2d(in_ch, width, 3, padding=1)
@@ -348,7 +359,12 @@ class DenoiserUNet(nn.Module):
             s[:, _CH_POWER : _CH_POWER + 1].float(),
         ]
         part = lookup(self.part_embed, s[:, CH_PART].clamp(0, N_PARTS - 1)).permute(0, 3, 1, 2)
-        return torch.cat([ent, item, part, *onehots, (~free_mask(s)).unsqueeze(1).float()], dim=1)
+        # Soft bins over the goal token, all zero when no goal is given.
+        goal = s[:, CH_GOAL : CH_GOAL + 1].float()
+        centres = torch.tensor(_GOAL_CENTRES, device=s.device).view(1, -1, 1, 1)
+        given = (goal > 0).float()
+        bins = torch.exp(-0.5 * ((goal - centres) / 12) ** 2) * given
+        return torch.cat([ent, item, part, *onehots, (~free_mask(s)).unsqueeze(1).float(), bins, given], dim=1)
 
     # ── Reading the head logits: one softmax over TYPES, then recipe and
     # part given the type.
@@ -580,6 +596,7 @@ def run_denoise_eval(
     seed: int,
     batch_chains: int = 2048,
     records: Optional[list[dict]] = None,
+    goal_scale: float = 1.0,
 ) -> dict:
     """Best-of-N generation eval on held-out factories.
 
@@ -593,6 +610,7 @@ def run_denoise_eval(
     unpowered counts, the mean tiles built, `"tile_eff"` and `"beat_frac"`
     (the share of lessons out-producing their reference).
     `records` collects one dict (seed, kind, thput, render, ...) per factory.
+    Each factory is asked for `goal_scale` times its `max_throughput`.
     """
     from factorion import blank_entities, render_factory
 
@@ -602,7 +620,7 @@ def run_denoise_eval(
     conds = []
     for _, _, factory in factories:
         blank, _ = blank_entities(factory)
-        conds.append(world_to_state(blank.numpy()))
+        conds.append(world_to_state(blank.numpy(), goal_scale * factory.max_throughput))
     cond_all = torch.as_tensor(np.stack(conds))
     chains = [(f, j) for f in range(len(factories)) for j in range(best_of)]
     results: list[list[dict]] = [[] for _ in factories]
