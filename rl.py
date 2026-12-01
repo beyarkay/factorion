@@ -26,6 +26,8 @@ import torch.optim as optim
 import tqdm
 import tyro
 
+import factorion_rs
+
 from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, repower, score_world, world_to_state
 from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Factory, LessonKind, blank_entities
 from sft import (
@@ -39,6 +41,7 @@ from sft import (
     resolve_checkpoint,
     upload_replacing,
 )
+from stitch import Join, decompose
 from training_config import RlArgs, SftArgs, wsd_multiplier
 
 # Far above the eval seeds (9M-11M); build_factory seeds numpy, which caps
@@ -68,13 +71,27 @@ def _factories(args: RlArgs) -> Iterator[tuple[LessonKind, Factory]]:
             yield kind, factory
 
 
-def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
+def _stitchable(args: RlArgs) -> Iterator[tuple[Factory, np.ndarray, np.ndarray, Join]]:
+    """Fresh depth-2 trials `stitch.decompose` can cut, with their two stages."""
+    rng = random.Random(args.seed)
+    seed = _TRAIN_SEED_BASE + args.seed * 10_000_000 + 5_000_000
+    while True:
+        seed += 1
+        factory = build_lesson(LessonKind.TRIAL_RECIPE_TREE_DEPTH_2, seed, args.size, args.box_frac)
+        if factory is not None and (cut := decompose(factory.world_CWH.numpy(), rng)):
+            yield factory, *cut
+
+
+def rollout(model, batch, args: RlArgs, gen: SftArgs, generator, cuts=()) -> dict:
     """`group_size` builds of each (kind, factory) in `batch`, their
     scores, and the training targets: each factory's best build (none when all
-    its builds scored alike) and the lesson references."""
+    its builds scored alike) and the lesson references. Each trial in `cuts`
+    (`_stitchable`) has its two stages built the same way; where both stages
+    deliver, their best builds joined are one more target."""
     device = next(model.parameters()).device
     G = args.group_size
-    cond = torch.as_tensor(np.stack([world_to_state(blank_entities(f)[0].numpy()) for _, f in batch]))
+    tasks = [blank_entities(f)[0].numpy() for _, f in batch] + [stage for _, one, two, _ in cuts for stage in (one, two)]
+    cond = torch.as_tensor(np.stack([world_to_state(t) for t in tasks]))
     cond = cond.to(device).repeat_interleave(G, 0)
     model.eval()
     outs = [generate(model, c, gen.gen_steps, gen.gen_refine, args.temperature, generator) for c in cond.split(_CHUNK)]
@@ -86,9 +103,23 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     ]
     if args.repair_power:
         worlds = [repower(w) for w in worlds]
-    scores = [score_world(w, batch[i // G][1].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
+    scores = [
+        score_world(w, batch[i // G][1].max_throughput, args.entity_cost_scale)
+        for i, w in enumerate(worlds[: len(batch) * G])
+    ]
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
     best = [world_to_state(worlds[f * G + int(r.argmax())]) for f, r in enumerate(reward) if r.max() > r.min()]
+    stitched = 0
+    for k, (factory, _, _, join) in enumerate(cuts):
+        stages = []
+        for lo in ((len(batch) + 2 * k) * G, (len(batch) + 2 * k + 1) * G):
+            rates = [factorion_rs.simulate_throughput(np.ascontiguousarray(w.transpose(1, 2, 0)))[0] for w in worlds[lo : lo + G]]
+            stages.append((max(rates), worlds[lo + int(np.argmax(rates))]))
+        if min(rate for rate, _ in stages) > 0:
+            whole = repower(join(stages[0][1], stages[1][1]))
+            if score_world(whole, factory.max_throughput, args.entity_cost_scale)["thput"] > 0:
+                best.append(world_to_state(whole))
+                stitched += 1
     refs = [world_to_state(f.world_CWH) for kind, f in batch if not LESSON_IS_TRIAL[kind]]
     targets = {k: torch.as_tensor(np.stack(xs)).to(device) if xs else None for k, xs in (("best", best), ("refs", refs))}
     # How unlike each other a factory's builds are: the share of its free
@@ -97,7 +128,7 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     grouped = typ.reshape(free.shape)
     differ = (grouped != np.roll(grouped, 1, axis=1)) & free
     diversity = float(differ.sum() / max(free.sum(), 1))
-    return {"scores": scores, "diversity": diversity, **targets}
+    return {"scores": scores, "diversity": diversity, "stitched": stitched / max(len(cuts), 1), **targets}
 
 
 def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs) -> dict:
@@ -134,6 +165,7 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
     for pool, p in pools.items():
         out |= {f"rollout/{pool}{k}": float(np.mean(v)) for k, v in p.items()}
     out["rollout/diversity"] = roll["diversity"]
+    out["rollout/stitched"] = roll["stitched"]
     return out
 
 
@@ -182,6 +214,7 @@ def train_rl(args: RlArgs):
     ckpt_out = f"artifacts/{run_name}.pt"
     best, uploaded, pending = -1.0, None, False
     stream = _factories(args)
+    stitchable = _stitchable(args)
     generator = torch.Generator(device=device).manual_seed(args.seed)
     global_step = 0
     for it in tqdm.trange(0, num_iterations + 1):
@@ -191,7 +224,8 @@ def train_rl(args: RlArgs):
             optimizer.param_groups[0]["lr"] = lr
             t0 = time.time()
             batch = [next(stream) for _ in range(args.groups)]
-            roll = rollout(model, batch, args, gen, generator)
+            cuts = [next(stitchable) for _ in range(args.stitch_groups)]
+            roll = rollout(model, batch, args, gen, generator, cuts)
             t1 = time.time()
             metrics |= update(model, optimizer, roll, args, gen)
             with torch.no_grad():

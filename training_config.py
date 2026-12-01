@@ -121,6 +121,9 @@ class RlArgs(SharedArgs):
     """strength of the multiplicative entity-cost discount on the reward. Each
     entity costs its per-output recursively-expanded raw-item count plus
     cumulative craft time."""
+    stitch_groups: int = 8
+    """depth-2 trials per iteration built as two single-stage tasks and joined
+    (`stitch.decompose`); each one that works is a target for the whole trial"""
     repair_power: bool = True
     """power every build's unpowered machines (`denoise.repower`) before it is
     scored, so a best build teaches where its poles go"""
