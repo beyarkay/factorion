@@ -128,6 +128,10 @@ class RlArgs(SharedArgs):
     open_frac: float = 0.3
     """fraction of lessons built with the whole grid buildable (`sft.opened`):
     out-producing the reference there takes more machines than it has"""
+    ema_decay: float = 0.95
+    """per-iteration decay of the weight EMA that is evaluated and
+    checkpointed: the raw weights' eval swings by several points between
+    neighbouring iterations"""
     eval_every: int = 50
     """run the held-out generation eval every N iterations (and on the last)"""
     amp: bool = True
