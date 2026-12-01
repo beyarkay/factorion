@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import rl  # noqa: E402
 from denoise import DenoiserUNet, load_denoiser, world_to_state  # noqa: E402
-from helpers import TINY  # noqa: E402
+from helpers import TINY, Channel, str2ent  # noqa: E402
 from rl import _factories, rollout, update  # noqa: E402
 from training_config import RlArgs, SftArgs  # noqa: E402
 
@@ -34,6 +34,21 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
     assert torch.equal(roll["best"][0].cpu(), torch.as_tensor(world_to_state(worlds[1])))
     stats = update(model, torch.optim.Adam(model.parameters(), lr=1e-3), roll, args, SftArgs())
     assert stats["losses/raft"] > 0
+
+
+def test_squeezed_lessons_keep_markers_and_lose_room():
+    stream = _factories(RlArgs(squeeze_frac=1.0))
+    tight = 0
+    for kind, factory, task in (next(stream) for _ in range(12)):
+        ent, built = task.world_CWH[Channel.ENTITIES.value], factory.world_CWH[Channel.ENTITIES.value]
+        if task is factory:
+            continue
+        tight += 1
+        markers = (built == str2ent("source").value) | (built == str2ent("sink").value)
+        assert torch.equal(ent != 0, markers) and task.max_throughput == factory.max_throughput
+        free = lambda f: (f.world_CWH[Channel.FOOTPRINT.value] != 0).sum()  # noqa: E731
+        assert free(task) < free(factory)
+    assert tight
 
 
 def test_rl_trains_a_denoiser_checkpoint(tmp_path):

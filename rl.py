@@ -36,6 +36,7 @@ from sft import (
     denoise_step,
     generation_metrics,
     resolve_checkpoint,
+    squeezed,
     upload_replacing,
 )
 from training_config import RlArgs, SftArgs, wsd_multiplier
@@ -55,25 +56,31 @@ def _signature(args: RlArgs) -> str:
     )
 
 
-def _factories(args: RlArgs) -> Iterator[tuple[LessonKind, Factory]]:
-    """Fresh training factories forever, kinds drawn uniformly."""
+def _factories(args: RlArgs) -> Iterator[tuple[LessonKind, Factory, Factory]]:
+    """Fresh training (kind, factory, task) forever, kinds drawn uniformly. The
+    task is what gets built: the factory itself, or `squeeze_frac` of the
+    time the lesson squeezed (`sft.squeezed`)."""
     rng = random.Random(args.seed)
     seed = _TRAIN_SEED_BASE + args.seed * 10_000_000
     while True:
         kind = rng.choice(TRAINING_KINDS)
         seed += 1
         factory = build_lesson(kind, seed, args.size, args.box_frac)
-        if factory is not None:
-            yield kind, factory
+        if factory is None:
+            continue
+        task = None
+        if not LESSON_IS_TRIAL[kind] and rng.random() < args.squeeze_frac:
+            task = squeezed(factory, rng.randint(0, 3), rng.randint(0, 6), seed)
+        yield kind, factory, task or factory
 
 
 def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
-    """`group_size` builds of each (kind, factory) in `batch`, their
-    scores, and the training targets: each factory's best build (none when all
+    """`group_size` builds of each (kind, factory, task) in `batch`, their
+    scores, and the training targets: each task's best build (none when all
     its builds scored alike) and the lesson references."""
     device = next(model.parameters()).device
     G = args.group_size
-    cond = torch.as_tensor(np.stack([world_to_state(blank_entities(f)[0].numpy()) for _, f in batch]))
+    cond = torch.as_tensor(np.stack([world_to_state(blank_entities(t)[0].numpy()) for _, _, t in batch]))
     cond = cond.to(device).repeat_interleave(G, 0)
     model.eval()
     outs = [generate(model, c, gen.gen_steps, gen.gen_refine, args.temperature, generator) for c in cond.split(_CHUNK)]
@@ -83,10 +90,10 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     worlds = [
         legalize(cond_np[i], typ[i], rec[i], part[i], conf[i]) for i in range(len(cond))
     ]
-    scores = [score_world(w, batch[i // G][1].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
+    scores = [score_world(w, batch[i // G][2].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
     best = [world_to_state(worlds[f * G + int(r.argmax())]) for f, r in enumerate(reward) if r.max() > r.min()]
-    refs = [world_to_state(f.world_CWH) for kind, f in batch if not LESSON_IS_TRIAL[kind]]
+    refs = [world_to_state(f.world_CWH) for kind, f, _ in batch if not LESSON_IS_TRIAL[kind]]
     targets = {k: torch.as_tensor(np.stack(xs)).to(device) if xs else None for k, xs in (("best", best), ("refs", refs))}
     return {"scores": scores, **targets}
 
@@ -110,13 +117,14 @@ def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs) -> dict:
 
 
 def rollout_metrics(batch, roll: dict, G: int) -> dict:
-    """rollout/ stats, lessons and trials pooled apart as the eval pools them."""
+    """rollout/ stats, lessons, squeezed lessons and trials pooled apart."""
     out: dict = {}
     pools: dict[str, dict[str, list[float]]] = {}
-    for f, (kind, _) in enumerate(batch):
+    for f, (kind, factory, task) in enumerate(batch):
         group = roll["scores"][f * G : (f + 1) * G]
         thput = [s["thput"] for s in group]
-        for pool in ("trial_" if LESSON_IS_TRIAL[kind] else "", f"{kind.name}/"):
+        lesson = "" if task is factory else "squeezed_"
+        for pool in ("trial_" if LESSON_IS_TRIAL[kind] else lesson, f"{kind.name}/"):
             p = pools.setdefault(pool, {})
             p.setdefault("thput", []).extend(thput)
             p.setdefault(f"thput@{G}", []).append(max(thput))
@@ -145,6 +153,12 @@ def train_rl(args: RlArgs):
     # base's own val/.
     gen = SftArgs(seed=args.seed, size=args.size, eval_best_of=args.eval_best_of, box_frac=args.box_frac)
     eval_factories = build_eval_factories(gen)
+    # A quarter of the held-out lessons with less room than their references
+    # used: two rows off the bounding box, or three of their tiles walled.
+    tight_evals = {
+        name: [(s, k, t) for s, k, f in eval_factories[::4] if not LESSON_IS_TRIAL[k] and (t := squeezed(f, rows, walls, s))]
+        for name, rows, walls in (("squeeze2", 2, 0), ("wall3", 0, 3))
+    }
     G = args.group_size
     steps_per_iter = args.groups * G * gen.gen_steps
     num_iterations = max(1, args.total_timesteps // steps_per_iter)
@@ -197,6 +211,8 @@ def train_rl(args: RlArgs):
             t0 = time.time()
             # SFT's generation eval (`val/` there), keyed `eval/`.
             metrics |= {"eval/" + k.removeprefix("val/"): v for k, v in generation_metrics(model, eval_factories, gen, device).items()}
+            for name, factories in tight_evals.items():
+                metrics[f"eval/{name}/thput@{args.eval_best_of}"] = generation_metrics(model, factories, gen, device)[key.replace("eval/", "val/")]
             metrics["perf/eval_seconds"] = time.time() - t0
             tqdm.tqdm.write(
                 f"iter {it} step {global_step} | {key} {metrics[key]:.3f} "

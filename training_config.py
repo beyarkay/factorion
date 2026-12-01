@@ -121,6 +121,10 @@ class RlArgs(SharedArgs):
     """strength of the multiplicative entity-cost discount on the reward. Each
     entity costs its per-output recursively-expanded raw-item count plus
     cumulative craft time."""
+    squeeze_frac: float = 0.5
+    """fraction of lessons built with less room than their reference used
+    (`sft.squeezed`: 0-3 rows taken off its bounding box, 0-6 of its tiles
+    walled), still scored against the reference's rate"""
     eval_every: int = 50
     """run the held-out generation eval every N iterations (and on the last)"""
     amp: bool = True

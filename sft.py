@@ -176,6 +176,48 @@ def boxed_factory(kind: LessonKind, seed: int, size: int) -> Optional[Factory]:
     return replace(factory, world_CWH=world, protected_positions=protected)
 
 
+def squeezed(factory: Factory, rows: int, walls: int, seed: int) -> Optional[Factory]:
+    """The lesson's markers with less room than its reference used: buildable
+    only inside the reference's bounding box shrunk by `rows` marker-free
+    outer rows or columns, with `walls` of the reference's own tiles made
+    unbuildable too. `max_throughput` stays the reference's, so a build that
+    reaches it is denser than the reference. None when no row can be taken."""
+    rng = random.Random(seed)
+    ref = factory.world_CWH
+    ent = ref[Channel.ENTITIES.value]
+    markers = (ent == _SOURCE_ENT_ID) | (ent == _SINK_ENT_ID)
+    xs, ys = torch.nonzero(ent, as_tuple=True)
+    x0, x1, y0, y1 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
+    for _ in range(rows):
+        sides = [
+            side
+            for side, line, span in (
+                ("x0", markers[x0, y0 : y1 + 1], x1 - x0),
+                ("x1", markers[x1, y0 : y1 + 1], x1 - x0),
+                ("y0", markers[x0 : x1 + 1, y0], y1 - y0),
+                ("y1", markers[x0 : x1 + 1, y1], y1 - y0),
+            )
+            if span > 3 and not line.any()
+        ]
+        if not sides:
+            return None
+        side = rng.choice(sides)
+        x0, x1, y0, y1 = x0 + (side == "x0"), x1 - (side == "x1"), y0 + (side == "y0"), y1 - (side == "y1")
+    wall = torch.ones_like(markers)
+    wall[x0 : x1 + 1, y0 : y1 + 1] = False
+    # A marker's neighbours stay free, as in `boxed_factory`.
+    near_marker = nn.functional.max_pool2d(markers.float()[None, None], 3, stride=1, padding=1)[0, 0].bool()
+    built = torch.nonzero((ent != 0) & ~near_marker & ~wall).tolist()
+    for x, y in rng.sample(built, min(walls, len(built))):
+        wall[x, y] = True
+    world = ref.clone()
+    world[:, ~markers] = 0
+    world[Channel.FOOTPRINT.value] = ref[Channel.FOOTPRINT.value]
+    world[Channel.FOOTPRINT.value][wall & ~markers] = Footprint.UNAVAILABLE.value
+    refresh_power(world)
+    return replace(factory, world_CWH=world, total_entities=0, protected_positions=frozenset())
+
+
 def build_lesson(kind: LessonKind, seed: int, size: int, box_frac: float) -> Optional[Factory]:
     """A `kind` lesson on a size × size grid, augmented `box_frac` of the time
     (by seed) into a boxed one (`boxed_factory`). None when it doesn't build."""
