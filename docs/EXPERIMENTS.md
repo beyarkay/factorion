@@ -244,6 +244,7 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 | [#506](https://github.com/beyarkay/factorion/pull/506) | ⏳ | Score loops at their steady state instead of zeroing: sweep the cut-back-edge pass to a fixed point, back up splitters/inserters on loops; 34 active community balancers + 8 hand-built loops match headless Factorio (geometric-series ratio splits exact), acyclic graphs bit-identical |
 | [#509](https://github.com/beyarkay/factorion/pull/509) | ⏳ | An underground's tunnel passes under undergrounds at right angles instead of ending at them; unparks 7 community balancers (8→8 was 7.5 on four outputs, now 15), all matching headless Factorio, generated lessons unchanged |
 | [#513](https://github.com/beyarkay/factorion/pull/513) | ⏳ | A marker touching an assembler no longer feeds/drains it without an inserter (the game's marker is a belt): reward exploit found by a random-edit hill-climb on the references in ~10 s (4 machines 0.54/s → 2 machines + 1 on the source 1.43/s); no generator relied on it |
+| [#517](https://github.com/beyarkay/factorion/pull/517) | ⏳ | An inserter lying along an assembler's edge no longer connects to it (engine 0.43/s, headless Factorio 0): second reward exploit from replaying the hill-climb's 24 biggest gains in the game; worth up to +0.86 items/s of phantom input per inserter |
 
 ### Metrics & eval
 
