@@ -7,11 +7,14 @@ import sys
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 import rl  # noqa: E402
-from denoise import DenoiserUNet, load_denoiser, world_to_state  # noqa: E402
+from denoise import DenoiserUNet, load_denoiser, score_world, world_to_state  # noqa: E402
+from factorion import LessonKind, build_factory  # noqa: E402
 from helpers import TINY, Channel, str2ent  # noqa: E402
-from rl import _factories, rollout, update  # noqa: E402
+from rl import _factories, _route, rollout, update  # noqa: E402
+from route_oracle import strip_belts  # noqa: E402
 from training_config import RlArgs, SftArgs  # noqa: E402
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
@@ -27,7 +30,7 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
 
     monkeypatch.setattr(rl, "score_world", fake_score)
     model = DenoiserUNet(**TINY)
-    args = RlArgs(groups=2, group_size=3)
+    args = RlArgs(groups=2, group_size=3, route_belts=False)
     stream = _factories(args)
     roll = rollout(model, [next(stream), next(stream)], args, SftArgs(gen_steps=2, gen_refine=1), None)
     assert roll["best"].shape[0] == 2 and 0 < roll["diversity"] <= 1
@@ -36,6 +39,21 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
     assert len(roll["keep"]) == 0  # the fake builds deliver nothing
     stats = update(model, torch.optim.Adam(model.parameters(), lr=1e-3), roll, args, SftArgs(), replay=roll["best"])
     assert stats["losses/raft"] > 0 and stats["losses/archive"] > 0
+
+
+def test_a_group_scoring_nothing_gets_its_belts_routed():
+    factory = build_factory(18, LessonKind.DIRECT_INSERT_2IN, seed=1)
+    assert factory is not None
+    worlds = [strip_belts(factory.world_CWH.numpy()) for _ in range(2)]
+
+    def score(_, world):
+        return score_world(world, factory.max_throughput, 0.001)
+
+    scores = [score(i, w) for i, w in enumerate(worlds)]
+    assert all(s["score"] == 0 for s in scores)
+    routed = _route(worlds, scores, score, RlArgs(group_size=2, route_k=1))
+    assert routed == {"routed_share": 1.0}
+    assert scores[0]["thput"] >= 0.99 and scores[1]["score"] == 0
 
 
 def test_squeezed_lessons_keep_markers_and_lose_room():

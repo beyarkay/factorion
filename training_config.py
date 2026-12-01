@@ -148,6 +148,16 @@ class RlArgs(SharedArgs):
     repair_power: bool = True
     """power every build's unpowered machines (`denoise.repower`) before it is
     scored, so a best build teaches where its poles go"""
+    route_belts: bool = True
+    """re-lay the belts of builds of groups that fall short
+    (`factorion_rs.py_route_belts_batch`), keeping each routed build that
+    scores higher: the model places machines it can't wire"""
+    route_below: float = 0.9
+    """route a group only while its best build's throughput, as a fraction
+    of its reference's, is below this"""
+    route_k: int = 8
+    """builds of each such group routed, those with the most assemblers
+    first"""
     ema_decay: float = 0.95
     """per-iteration decay of the weight EMA that is evaluated and
     checkpointed: the raw weights' eval swings by several points between

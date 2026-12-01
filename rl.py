@@ -20,6 +20,7 @@ import random
 import time
 from typing import Iterator, Optional
 
+import factorion_rs
 import numpy as np
 import torch
 import torch.optim as optim
@@ -27,7 +28,7 @@ import tqdm
 import tyro
 
 from denoise import CH_PART, free_mask, generate, legalize, load_denoiser, repower, score_world, world_to_state
-from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Channel, Factory, LessonKind, blank_entities
+from factorion import LESSON_IS_TRIAL, TRAINING_KINDS, Channel, Factory, LessonKind, blank_entities, str2ent
 from sft import (
     assert_device_ok,
     boxed_factory,
@@ -51,6 +52,9 @@ from training_config import RlArgs, SftArgs, wsd_multiplier
 # seeds at 2**32 - 1, so a run gets 10M seeds and run seeds up to 229.
 _TRAIN_SEED_BASE = 2_000_000_000
 _CH_FOOTPRINT = Channel.FOOTPRINT.value
+_CH_ENT = Channel.ENTITIES.value
+_ASM_ID = str2ent("assembling_machine_1").value
+_BELT_IDS = [str2ent(n).value for n in ("transport_belt", "underground_belt", "splitter")]
 # Builds per batched forward: bounds memory only.
 _CHUNK = 256
 
@@ -121,9 +125,16 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     ]
     if args.repair_power:
         worlds = [repower(w) for w in worlds]
-    scores = [score_world(w, batch[i // G][2].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
-    for s in scores:
+
+    def score(i: int, world: np.ndarray) -> dict:
+        s = score_world(world, batch[i // G][2].max_throughput, args.entity_cost_scale)
         s["score"] /= 1 + args.tile_cost_scale * s["tiles"]
+        return s
+
+    scores = [score(i, w) for i, w in enumerate(worlds)]
+    t0 = time.time()
+    routed = _route(worlds, scores, score, args) if args.route_belts else {}
+    routed["route_seconds"] = time.time() - t0
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
     picks = [f * G + int(r.argmax()) for f, r in enumerate(reward) if r.max() > r.min()]
     best = [world_to_state(worlds[i]) for i in picks]
@@ -136,7 +147,37 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     grouped = typ.reshape(free.shape)
     differ = (grouped != np.roll(grouped, 1, axis=1)) & free
     diversity = float(differ.sum() / max(free.sum(), 1))
-    return {"scores": scores, "diversity": diversity, "keep": keep, **targets}
+    return {"scores": scores, "diversity": diversity, "keep": keep, "routed": routed, **targets}
+
+
+def _route(worlds: list[np.ndarray], scores: list[dict], score, args: RlArgs) -> dict:
+    """Re-lay the belts of up to `route_k` builds of each group whose best
+    throughput is below `route_below`, those with the most assemblers first,
+    and keep each routed build that scores higher than its original."""
+    G = args.group_size
+    picks: list[int] = []
+    for f in range(len(worlds) // G):
+        group = range(f * G, (f + 1) * G)
+        if max(scores[i]["thput"] for i in group) < args.route_below:
+            picks += sorted(group, key=lambda i: -int((worlds[i][_CH_ENT] == _ASM_ID).sum()))[: args.route_k]
+    if not picks:
+        return {}
+    stripped = np.stack([worlds[i] for i in picks]).astype(np.int64)
+    belt = np.isin(stripped[:, _CH_ENT], _BELT_IDS)
+    for ch in (Channel.ENTITIES, Channel.DIRECTION, Channel.ITEMS, Channel.MISC):
+        stripped[:, ch.value][belt] = 0
+    seeds = [random.getrandbits(32) for _ in picks]
+    routed = factorion_rs.py_route_belts_batch(np.ascontiguousarray(stripped.transpose(0, 2, 3, 1)), seeds)
+    improved = 0
+    for i, r in zip(picks, routed):
+        if r is None:
+            continue
+        world = repower(np.ascontiguousarray(r.transpose(2, 0, 1)))
+        s = score(i, world)
+        if s["score"] > scores[i]["score"]:
+            worlds[i], scores[i] = world, s
+            improved += 1
+    return {"routed_share": improved / len(picks)}
 
 
 def update(model, optimizer, roll: dict, args: RlArgs, gen: SftArgs, replay=None) -> dict:
@@ -179,6 +220,7 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
     for pool, p in pools.items():
         out |= {f"rollout/{pool}{k}": float(np.mean(v)) for k, v in p.items()}
     out["rollout/diversity"] = roll["diversity"]
+    out |= {f"rollout/{k}": v for k, v in roll["routed"].items()}
     return out
 
 
