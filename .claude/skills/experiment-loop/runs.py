@@ -188,7 +188,9 @@ def check(_a) -> None:
         try:
             state, rows = _history(api, e["run"], [e["metric"]])
         except wandb.errors.CommError:
-            print(f"#{e['pr']} {e['run']} [{e['family']}] not in W&B yet (pod booting?)")
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(e["launched"])).total_seconds() / 60
+            stuck = f"  <<< STUCK? {age:.0f} min: `/ci pods`, then kill and relaunch" if age > 15 else ""
+            print(f"#{e['pr']} {e['run']} [{e['family']}] not in W&B yet ({age:.0f} min){stuck}")
             continue
         line = f"#{e['pr']} {e['run']} [{e['family']}] {state}"
         pts = [(x, h[e["metric"]]) for x, h in rows if h.get(e["metric"]) is not None]
