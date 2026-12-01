@@ -60,6 +60,9 @@ pub enum LessonKind {
     Mirrored2In = 31,
     RouteBelts = 32,
     RouteBeltsBus = 33,
+    RecipeTreeDepth2 = 34,
+    RecipeTreeDepth3 = 35,
+    RecipeTreeDepth4 = 36,
 }
 
 impl LessonKind {
@@ -93,6 +96,9 @@ impl LessonKind {
             31 => Some(LessonKind::Mirrored2In),
             32 => Some(LessonKind::RouteBelts),
             33 => Some(LessonKind::RouteBeltsBus),
+            34 => Some(LessonKind::RecipeTreeDepth2),
+            35 => Some(LessonKind::RecipeTreeDepth3),
+            36 => Some(LessonKind::RecipeTreeDepth4),
             _ => None,
         }
     }
@@ -141,6 +147,9 @@ impl LessonKind {
             LessonKind::IntermediateBelt2In => "INTERMEDIATE_BELT_2IN",
             LessonKind::Mirrored1In => "MIRRORED_1IN",
             LessonKind::Mirrored2In => "MIRRORED_2IN",
+            LessonKind::RecipeTreeDepth2 => "RECIPE_TREE_DEPTH_2",
+            LessonKind::RecipeTreeDepth3 => "RECIPE_TREE_DEPTH_3",
+            LessonKind::RecipeTreeDepth4 => "RECIPE_TREE_DEPTH_4",
             LessonKind::TrialRecipeTreeDepth1 => "TRIAL_RECIPE_TREE_DEPTH_1",
             LessonKind::TrialRecipeTreeDepth2 => "TRIAL_RECIPE_TREE_DEPTH_2",
             LessonKind::TrialRecipeTreeDepth3 => "TRIAL_RECIPE_TREE_DEPTH_3",
@@ -193,6 +202,9 @@ pub fn all_lesson_kinds() -> &'static [LessonKind] {
         LessonKind::Mirrored2In,
         LessonKind::ReachOver3In,
         LessonKind::ReachOver4In,
+        LessonKind::RecipeTreeDepth2,
+        LessonKind::RecipeTreeDepth3,
+        LessonKind::RecipeTreeDepth4,
         LessonKind::TrialRecipeTreeDepth1,
         LessonKind::TrialRecipeTreeDepth2,
         LessonKind::TrialRecipeTreeDepth3,
@@ -820,6 +832,9 @@ pub fn build_factory(
         LessonKind::UgWeave2In => build_factory_2_ingredients(size, &mut rng, Feed::Weave),
         LessonKind::ReachOver3In => build_factory_n_ingredients(size, &mut rng, 3),
         LessonKind::ReachOver4In => build_factory_n_ingredients(size, &mut rng, 4),
+        LessonKind::RecipeTreeDepth2 => build_recipe_tree(size, &mut rng, 2),
+        LessonKind::RecipeTreeDepth3 => build_recipe_tree(size, &mut rng, 3),
+        LessonKind::RecipeTreeDepth4 => build_recipe_tree(size, &mut rng, 4),
         LessonKind::TrialRecipeTreeDepth1 => build_recipe_tree_trial(size, &mut rng, 1),
         LessonKind::TrialRecipeTreeDepth2 => build_recipe_tree_trial(size, &mut rng, 2),
         LessonKind::TrialRecipeTreeDepth3 => build_recipe_tree_trial(size, &mut rng, 3),
@@ -5753,6 +5768,734 @@ fn build_recipe_tree_trial(size: usize, rng: &mut Rng, depth: usize) -> Option<B
     None
 }
 
+// ── RECIPE_TREE_DEPTH_N: a recipe-tree trial with its factory built ─────────
+
+/// Items per second one machine's inserters bring in: what caps a stage's
+/// crafting before its speed does, when sizing the stage that feeds it.
+const STAGE_INPUT_RATE: f64 = 4.0;
+/// Columns a row of grouped machines leaves free, for routes to pass its ends.
+const ROW_MARGIN: i64 = 6;
+/// Layouts tried for one drawn tree before another is drawn.
+const TREE_LAYOUTS: usize = 200;
+/// A reference delivers at least this share of what its machines could craft
+/// flat out (at most a trial's ceiling: one machine's output of the sink
+/// recipe), so no build of the same machines out-produces it many times over.
+const MIN_REFERENCE_SHARE: f64 = 0.2;
+
+/// Crafts per second of `recipe` in one assembling machine 1.
+fn am1_crafts(recipe: &Recipe) -> f64 {
+    Item::AssemblingMachine1.flow_rate() / recipe.crafting_time
+}
+
+/// One crafting stage of a [`RecipeTree`]: a group of machines.
+struct Stage {
+    item: Item,
+    recipe: Recipe,
+    parent: Option<usize>,
+    /// The ingredients sources supply.
+    raws: Vec<Item>,
+    /// Crafts per craft of the root.
+    ratio: f64,
+    /// Machines in the group.
+    count: usize,
+}
+
+impl RecipeTree {
+    /// Flatten into `stages`, parents first, sizing each stage for the
+    /// `need` crafts per second its parent can use.
+    fn stages(&self, parent: Option<usize>, ratio: f64, need: f64, stages: &mut Vec<Stage>) {
+        let per_craft: f64 = self.recipe.consumes.iter().map(|c| c.1).sum();
+        let cap = am1_crafts(&self.recipe).min(STAGE_INPUT_RATE / per_craft);
+        let count = ((need / cap).ceil() as usize).clamp(1, 3);
+        let id = stages.len();
+        stages.push(Stage {
+            item: self.item,
+            recipe: self.recipe.clone(),
+            parent,
+            raws: self
+                .inputs
+                .iter()
+                .filter(|(_, sub)| sub.is_none())
+                .map(|&(ing, _)| ing)
+                .collect(),
+            ratio,
+            count,
+        });
+        let crafts = need.min(count as f64 * cap);
+        for ((_, sub), &(_, qty)) in self.inputs.iter().zip(self.recipe.consumes.iter()) {
+            if let Some(sub) = sub {
+                let share = qty / sub.recipe.produces.first().1;
+                sub.stages(Some(id), ratio * share, crafts * share, stages);
+            }
+        }
+    }
+}
+
+/// Append `stage`'s subtree to `order` with `stage` at its east end (or its
+/// west), so a stage and the last-laid of its children are neighbours.
+fn arrange(kids: &[Vec<usize>], stage: usize, east: bool, rng: &mut Rng, order: &mut Vec<usize>) {
+    let mut below = kids[stage].clone();
+    rng.shuffle(&mut below);
+    if !east {
+        order.push(stage);
+    }
+    for child in below {
+        arrange(kids, child, east, rng, order);
+    }
+    if east {
+        order.push(stage);
+    }
+}
+
+/// What a lane along the machine row carries.
+#[derive(Clone, Copy)]
+enum Carry {
+    /// Ingredients from their sources.
+    Raw(Cargo),
+    /// A stage's product, to its parent's machines.
+    Link(usize),
+    /// The root's product, to the sink.
+    Output,
+}
+
+/// A belt along the machine rows, on one of two tracks north of the first
+/// row, between the rows (or south of a lone row), or south of the second:
+/// `track / 2` picks the pair.
+struct Lane {
+    carry: Carry,
+    track: usize,
+    /// `(machine, column, drops)` per inserter: dropping onto the lane, or
+    /// taking from it.
+    taps: Vec<(usize, i64, bool)>,
+    lo: i64,
+    hi: i64,
+}
+
+/// Whether `lo..=hi` on `track` keeps a free tile from every lane but `skip`.
+fn lane_fits(lanes: &[Lane], skip: Option<usize>, track: usize, lo: i64, hi: i64) -> bool {
+    lanes
+        .iter()
+        .enumerate()
+        .all(|(k, l)| Some(k) == skip || l.track != track || hi + 1 < l.lo || l.hi + 1 < lo)
+}
+
+/// Build a RECIPE_TREE_DEPTH_`depth` factory: a recipe-tree trial of that
+/// depth (same sink, tree and edge markers, drawn by [`TrialDraw`]) with a
+/// factory built for it by [`solve_recipe_tree`].
+fn build_recipe_tree(size: usize, rng: &mut Rng, depth: usize) -> Option<BuiltFactory> {
+    let s = size as i64;
+    // A row's canonical footprint is 9 rows: far lane, near lane, inserters,
+    // 3 machine rows, and the same mirrored below.
+    if s < 9 {
+        return None;
+    }
+    let draw = TrialDraw::new(s, depth)?;
+    let mut count = (500).max(size * size * 16);
+    while count > 0 {
+        count -= 1;
+        let Some(tree) = draw.tree(rng) else {
+            continue;
+        };
+        for _ in 0..TREE_LAYOUTS.min(count) {
+            count -= 1;
+            let Some((world, total_entities)) = solve_recipe_tree(s, rng, &draw, &tree) else {
+                continue;
+            };
+            if let Some(f) = finish(world, total_entities, vec![], count) {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
+
+/// One attempt at a factory for `tree`: the world and its removable-entity
+/// count.
+///
+/// Every stage of the tree is a group of 1-3 machines in a row, each stage
+/// beside one of its children where the tree allows. Where one row would not
+/// fit (and one time in four regardless, on a grid of 16 or more) the stages
+/// split into two rows facing each other across the two lanes between them.
+/// A lone machine hands its product to a lone parent machine beside it
+/// through 1-3 inserters across a one-column gap (three times in four);
+/// every other product rides a belt lane along the rows from the machines
+/// dropping it to those taking it. Each source's ingredient rides a lane past
+/// every machine that takes it: alone, its route ending on the lane's first
+/// tile, or as one of two ingredients, one per belt lane, side-loaded from
+/// both flanks onto a head past an end of the rows. The root's product leaves
+/// on a lane whose last tile starts the sink route.
+///
+/// Lanes run on tracks, a near and a far belt along each face tapped by plain
+/// and long-handed inserters; a lane takes the first track with room, from
+/// those nearest its marker. Each lane then gains inserters wherever it is
+/// what holds the root back, until something that cannot grow does.
+///
+/// A layout is kept when it is powered, every stage's machines are needed
+/// (nothing reaches the sink without them), and it delivers
+/// [`MIN_REFERENCE_SHARE`] of what its machines could craft flat out.
+fn solve_recipe_tree(
+    s: i64,
+    rng: &mut Rng,
+    draw: &TrialDraw,
+    tree: &RecipeTree,
+) -> Option<(World, usize)> {
+    let mut stages: Vec<Stage> = Vec::new();
+    let root_cap = am1_crafts(&tree.recipe);
+    tree.stages(None, 1.0, root_cap, &mut stages);
+    let mut kids: Vec<Vec<usize>> = vec![Vec::new(); stages.len()];
+    for (v, stage) in stages.iter().enumerate() {
+        if let Some(p) = stage.parent {
+            kids[p].push(v);
+        }
+    }
+    let mut order: Vec<usize> = Vec::new();
+    let mut around = kids[0].clone();
+    rng.shuffle(&mut around);
+    let west = rng.randint(0, around.len() as i64) as usize;
+    for &child in &around[..west] {
+        arrange(&kids, child, true, rng, &mut order);
+    }
+    order.push(0);
+    for &child in &around[west..] {
+        arrange(&kids, child, false, rng, &mut order);
+    }
+
+    // Half the groups come out smaller than the tree's rates ask for, and
+    // the widest shrink until the rows leave routes room to pass their ends;
+    // rows of lone machines need only fit.
+    for stage in &mut stages {
+        if rng.choice_index(2) == 0 {
+            stage.count = rng.randint(1, stage.count as i64) as usize;
+        }
+    }
+    let two_rows = s >= 16 && (3 * stages.len() as i64 > s || rng.choice_index(4) == 0);
+    let room = if two_rows { 2 } else { 1 } * (s - ROW_MARGIN);
+    while 3 * stages.iter().map(|stage| stage.count as i64).sum::<i64>() > room {
+        let widest = stages.iter_mut().max_by_key(|stage| stage.count)?;
+        if widest.count == 1 {
+            break;
+        }
+        widest.count -= 1;
+    }
+    let wide = |part: &[usize]| 3 * part.iter().map(|&v| stages[v].count as i64).sum::<i64>();
+    let mut raws: Vec<Item> = Vec::new();
+    tree.frontier(&mut raws);
+    // The second row starts where the fewest lanes have to serve both rows:
+    // they share the two between them. Then where the rows come out most
+    // alike.
+    let split = if two_rows {
+        (1..order.len())
+            .filter(|&k| wide(&order[..k]).max(wide(&order[k..])) <= s)
+            .min_by_key(|&k| {
+                let south = |v: usize| order[k..].contains(&v);
+                let links = (1..stages.len())
+                    .filter(|&v| stages[v].parent.is_some_and(|p| south(p) != south(v)))
+                    .count();
+                let both = |item: &&Item| {
+                    let rows = |row| {
+                        (0..stages.len()).any(|v| south(v) == row && stages[v].raws.contains(item))
+                    };
+                    rows(false) && rows(true)
+                };
+                (
+                    links + raws.iter().filter(both).count(),
+                    wide(&order[..k]).max(wide(&order[k..])),
+                )
+            })?
+    } else {
+        order.len()
+    };
+    let mut spare = [s - wide(&order[..split]), s - wide(&order[split..])];
+    if spare[0] < 0 || spare[1] < 0 {
+        return None;
+    }
+    // (stage, anchor column, row) per machine, west to east, and a (west
+    // machine, child stage) per pair handing off directly across a spare
+    // column.
+    let mut machines: Vec<(usize, i64, usize)> = Vec::new();
+    let mut direct: Vec<(usize, usize)> = Vec::new();
+    let mut widths = [0i64; 2];
+    for (k, &v) in order.iter().enumerate() {
+        let row = usize::from(k >= split);
+        let u = order[k.saturating_sub(1)];
+        let child = [u, v]
+            .into_iter()
+            .find(|&c| k != split && stages[c].parent == Some(u + v - c));
+        if let Some(child) = child {
+            let lone = stages[u].count == 1 && stages[v].count == 1;
+            if lone && spare[row] > 0 && rng.choice_index(4) > 0 {
+                direct.push((machines.len() - 1, child));
+                widths[row] += 1;
+                spare[row] -= 1;
+            }
+        }
+        for _ in 0..stages[v].count {
+            machines.push((v, widths[row], row));
+            widths[row] += 3;
+        }
+    }
+    let width = widths[0].max(widths[1]);
+    let shift = [0usize, 1].map(|row| rng.randint(0, width - widths[row]));
+    let markers = draw.markers(rng, tree)?;
+    let (sink_pos, sink_dir, ..) = markers[0];
+    // A source drops onto the cell it faces, and the sink takes from the
+    // cell behind it.
+    let works = |&((x, y), dir, _, is_source): &Marker| {
+        let (dx, dy) = dir.delta();
+        if is_source {
+            (x + dx, y + dy)
+        } else {
+            (x - dx, y - dy)
+        }
+    };
+    // The rows and their lanes stand clear of every marker and the cell it
+    // works.
+    let spots: Vec<Cell> = (0..=s - width)
+        .flat_map(|x0| (3..=s - if two_rows { 13 } else { 6 }).map(move |ay| (x0, ay)))
+        .filter(|&(x0, ay)| {
+            let within = |(x, y): Cell| {
+                (0..2).any(|row| {
+                    let (west, north) = (x0 + shift[row], ay + 7 * row as i64);
+                    (west - 1..=west + widths[row]).contains(&x)
+                        && (north - 3..=north + 5).contains(&y)
+                        && widths[row] > 0
+                })
+            };
+            !markers.iter().any(|m| within(m.0) || within(works(m)))
+        })
+        .collect();
+    let &(x0, ay) = spots.get(rng.choice_index(spots.len()))?;
+    let x1 = x0 + width - 1;
+    // (stage, anchor column, anchor row, row) per machine.
+    let machines: &[(usize, i64, i64, usize)] = &machines
+        .into_iter()
+        .map(|(v, x, row)| (v, x0 + shift[row] + x, ay + 7 * row as i64, row))
+        .collect::<Vec<_>>();
+    let machines_of = |v: usize| (0..machines.len()).filter(move |&m| machines[m].0 == v);
+    let source = |item: Item| markers.iter().find(|m| m.3 && m.2 == item);
+    // The tracks' rows: a near and a far lane north of the first row, the
+    // two lanes south of it (which a second row faces from the other side),
+    // and a near and a far lane south of the second row.
+    let track_y = [ay - 2, ay - 3, ay + 4, ay + 5, ay + 11, ay + 12];
+    // Which face (north, south) of a machine a track runs along, and whether
+    // it is the far lane of that face, reached by long-handed inserters.
+    let face = |m: usize, track: usize| track / 2 - machines[m].3;
+    let far = |m: usize, track: usize| (track % 2 == 1) != (machines[m].3 == 1 && track / 2 == 1);
+
+    // (cargo, (machine, drops) per machine working it) per lane to lay.
+    let mut nets: Vec<(Carry, Vec<(usize, bool)>)> = Vec::new();
+    while !raws.is_empty() {
+        let a = raws.remove(0);
+        let same = |&b: &Item| {
+            stages
+                .iter()
+                .all(|stage| stage.raws.contains(&a) == stage.raws.contains(&b))
+        };
+        // Two ingredients share a belt only where every machine along it
+        // that uses either takes it from a source: one fed the same item by
+        // a stage would take the belt's instead.
+        let apart = |&b: &Item| {
+            stages
+                .iter()
+                .filter(|stage| stage.raws.contains(&a) || stage.raws.contains(&b))
+                .all(|stage| {
+                    let unused = |i| stage.recipe.consumes_rate(i).is_none();
+                    [a, b].iter().all(|&i| unused(i) || stage.raws.contains(&i))
+                })
+        };
+        let takers = |items: &[Item]| -> Vec<(usize, bool)> {
+            let takes = |m: &usize| {
+                items
+                    .iter()
+                    .any(|i| stages[machines[*m].0].raws.contains(i))
+            };
+            (0..machines.len())
+                .filter(takes)
+                .map(|m| (m, false))
+                .collect()
+        };
+        // A shared belt's head sits past an end of the rows, so sharing
+        // suits ingredients taken near one: three times in four there, once
+        // in four elsewhere.
+        let mate = raws
+            .iter()
+            .position(same)
+            .or_else(|| raws.iter().position(apart))
+            .filter(|&k| {
+                let inward = takers(&[a, raws[k]])
+                    .iter()
+                    .map(|&(m, _)| (machines[m].1 - x0).min(x1 - 2 - machines[m].1))
+                    .min();
+                let odds = if inward <= Some(3) { 3 } else { 1 };
+                (x0 > 0 || x1 < s - 1) && rng.choice_index(4) < odds
+            });
+        let cargo = match mate {
+            Some(k) => Cargo::Two(a, raws.remove(k)),
+            None => Cargo::One(a),
+        };
+        let taps = match cargo {
+            Cargo::One(a) => takers(&[a]),
+            Cargo::Two(a, b) => takers(&[a, b]),
+        };
+        nets.push((Carry::Raw(cargo), taps));
+    }
+    for (v, stage) in stages.iter().enumerate().skip(1) {
+        if direct.iter().all(|&(_, child)| child != v) {
+            let taps = machines_of(v)
+                .map(|m| (m, true))
+                .chain(machines_of(stage.parent?).map(|m| (m, false)));
+            nets.push((Carry::Link(v), taps.collect()));
+        }
+    }
+    nets.push((Carry::Output, machines_of(0).map(|m| (m, true)).collect()));
+    // Those with the fewest tracks to pick from first: a lane serving both
+    // rows, then the longest.
+    rng.shuffle(&mut nets);
+    nets.sort_by_key(|(_, taps)| {
+        let at = taps.iter().map(|t| machines[t.0].1);
+        let rows = taps.iter().map(|t| machines[t.0].3);
+        let span = at.clone().max().zip(at.min()).map(|(hi, lo)| hi - lo);
+        (rows.clone().min() == rows.max(), Reverse(span))
+    });
+
+    // The free columns of each machine's north and south face.
+    let mut free: Vec<[Vec<i64>; 2]> = machines
+        .iter()
+        .map(|&(_, x, ..)| [vec![x, x + 1, x + 2], vec![x, x + 1, x + 2]])
+        .collect();
+    let mut lanes: Vec<Lane> = Vec::new();
+    for (carry, workers) in nets {
+        // A lane runs where its marker is nearest; one between stages, down
+        // the middle.
+        let aim = match carry {
+            Carry::Raw(Cargo::One(item) | Cargo::Two(item, _)) => source(item)?.0 .1,
+            Carry::Link(_) => ay + if two_rows { 4 } else { 1 },
+            Carry::Output => sink_pos.1,
+        };
+        let rows = workers.iter().map(|&(m, _)| machines[m].3);
+        let mut faces: Vec<usize> = (rows.clone().max()?..=rows.min()? + 1).collect();
+        rng.shuffle(&mut faces);
+        faces.sort_by_key(|&g| (track_y[2 * g] - aim).abs());
+        let level = usize::from(rng.choice_index(4) == 0);
+        let tracks = faces
+            .iter()
+            .flat_map(|&g| [2 * g + level, 2 * g + 1 - level]);
+        let lane = tracks.into_iter().find_map(|track| {
+            if workers
+                .iter()
+                .any(|&(m, _)| free[m][face(m, track)].is_empty())
+            {
+                return None;
+            }
+            let taps: Vec<(usize, i64, bool)> = workers
+                .iter()
+                .map(|&(m, drops)| {
+                    let columns = &free[m][face(m, track)];
+                    (m, columns[rng.choice_index(columns.len())], drops)
+                })
+                .collect();
+            let mut lo = taps.iter().map(|t| t.1).min()?;
+            let mut hi = taps.iter().map(|t| t.1).max()?;
+            // A side-loaded head sits past an end of the rows, where both
+            // its flanks are open: the nearer, unless the face's other track
+            // has its own head there.
+            if let Carry::Raw(Cargo::Two(..)) = carry {
+                let open = |end: i64| {
+                    let headed =
+                        |l: &Lane| l.track / 2 == track / 2 && (l.lo == end || l.hi == end);
+                    (0..s).contains(&end) && !lanes.iter().any(headed)
+                };
+                match (open(x0 - 1), open(x1 + 1)) {
+                    (true, east) if !east || lo - x0 <= x1 - hi => lo = x0 - 1,
+                    (_, true) => hi = x1 + 1,
+                    _ => return None,
+                }
+            }
+            lane_fits(&lanes, None, track, lo, hi).then_some(Lane {
+                carry,
+                track,
+                taps,
+                lo,
+                hi,
+            })
+        })?;
+        for &(m, column, _) in &lane.taps {
+            free[m][face(m, lane.track)].retain(|&c| c != column);
+        }
+        lanes.push(lane);
+    }
+
+    // Balance the inserters: whatever moves the most per craft of the root
+    // for its capacity holds the root back, and gains an inserter until that
+    // is something that can't.
+    let mut hands: Vec<usize> = vec![1; direct.len()];
+    let made = |v: usize| stages[v].recipe.produces.first().1;
+    let reach = |m: usize, track: usize| {
+        if far(m, track) {
+            Item::LongHandedInserter
+        } else {
+            Item::Inserter
+        }
+    };
+    loop {
+        // (root crafts per second it allows, lane and machine or hand-off)
+        let mut tightest: (f64, Option<(usize, usize)>, Option<usize>) =
+            (f64::INFINITY, None, None);
+        for stage in &stages {
+            let allows = am1_crafts(&stage.recipe) * stage.count as f64 / stage.ratio;
+            if allows < tightest.0 {
+                tightest = (allows, None, None);
+            }
+        }
+        for (k, lane) in lanes.iter().enumerate() {
+            for &(m, ..) in &lane.taps {
+                let stage = &stages[machines[m].0];
+                let moved: f64 = match lane.carry {
+                    Carry::Raw(Cargo::One(a)) => stage.recipe.consumes_rate(a).unwrap_or(0.0),
+                    Carry::Raw(Cargo::Two(a, b)) => [a, b]
+                        .iter()
+                        .filter_map(|&i| stage.recipe.consumes_rate(i))
+                        .sum(),
+                    Carry::Link(v) if machines[m].0 != v => {
+                        stage.recipe.consumes_rate(stages[v].item).unwrap_or(0.0)
+                    }
+                    Carry::Link(_) | Carry::Output => stage.recipe.produces.first().1,
+                };
+                let n = lane.taps.iter().filter(|t| t.0 == m).count();
+                let allows = n as f64 * reach(m, lane.track).flow_rate() * stage.count as f64
+                    / (stage.ratio * moved);
+                if allows < tightest.0 {
+                    tightest = (allows, Some((k, m)), None);
+                }
+            }
+        }
+        for (k, &(_, child)) in direct.iter().enumerate() {
+            let allows =
+                hands[k] as f64 * Item::Inserter.flow_rate() / (stages[child].ratio * made(child));
+            if allows < tightest.0 {
+                tightest = (allows, None, Some(k));
+            }
+        }
+        match tightest {
+            (allows, ..) if allows >= root_cap => break,
+            (_, None, Some(k)) if hands[k] < 3 => hands[k] += 1,
+            (_, Some((k, m)), _) => {
+                let (track, lo, hi) = (lanes[k].track, lanes[k].lo, lanes[k].hi);
+                let Some(column) = free[m][face(m, track)]
+                    .iter()
+                    .copied()
+                    .filter(|&c| lane_fits(&lanes, Some(k), track, lo.min(c), hi.max(c)))
+                    .min_by_key(|&c| (lo - c).max(c - hi))
+                else {
+                    break;
+                };
+                free[m][face(m, track)].retain(|&c| c != column);
+                let drops = lanes[k].taps.iter().any(|t| t.0 == m && t.2);
+                lanes[k].taps.push((m, column, drops));
+                lanes[k].lo = lo.min(column);
+                lanes[k].hi = hi.max(column);
+            }
+            _ => break,
+        }
+    }
+
+    let mut inserters: Vec<(Cell, Direction, Item)> = Vec::new();
+    let mut belts: Vec<UgPlacement> = Vec::new();
+    // The cell past each dead-ended lane, which nothing may be fed from.
+    let mut keepout: Vec<Cell> = Vec::new();
+    // (ingredient, head, arrival direction) per source route.
+    let mut feeds: Vec<(Item, Cell, Direction)> = Vec::new();
+    let mut exit: Option<(Cell, Direction)> = None;
+    for lane in &lanes {
+        let y = track_y[lane.track];
+        for &(m, column, drops) in &lane.taps {
+            let north = face(m, lane.track) == 0;
+            let dir = if north != drops {
+                Direction::South
+            } else {
+                Direction::North
+            };
+            let slot_y = machines[m].2 + if north { -1 } else { 3 };
+            inserters.push(((column, slot_y), dir, reach(m, lane.track)));
+        }
+        // The lane's end nearer a marker.
+        let nearer = |marker: Cell| {
+            if (marker.0 - lane.lo).abs() <= (marker.0 - lane.hi).abs() {
+                lane.lo
+            } else {
+                lane.hi
+            }
+        };
+        let columns = |drops: bool| lane.taps.iter().filter(move |t| t.2 == drops).map(|t| t.1);
+        // The lane's upstream tile, and the tile a marker route lays instead.
+        let (first, routed) = match lane.carry {
+            Carry::Raw(Cargo::One(item)) => {
+                let head = nearer(source(item)?.0);
+                (head, Some(head))
+            }
+            Carry::Raw(Cargo::Two(..)) if lane.lo < x0 => (lane.lo, None),
+            Carry::Raw(Cargo::Two(..)) => (lane.hi, None),
+            Carry::Link(_) if columns(true).max()? <= columns(false).min()? => (lane.lo, None),
+            Carry::Link(_) if columns(true).min()? >= columns(false).max()? => (lane.hi, None),
+            // Givers and takers in different rows, their columns mixed.
+            Carry::Link(_) => return None,
+            Carry::Output => {
+                let last = nearer(sink_pos);
+                (lane.lo + lane.hi - last, Some(last))
+            }
+        };
+        let dir = if first == lane.lo {
+            Direction::East
+        } else {
+            Direction::West
+        };
+        let last = lane.lo + lane.hi - first;
+        match lane.carry {
+            Carry::Raw(Cargo::One(item)) => feeds.push((item, (first, y), dir)),
+            // The northern source feeds the north flank, so the two routes
+            // needn't cross.
+            Carry::Raw(Cargo::Two(a, b)) => {
+                let (a, b) = if source(a)?.0 .1 <= source(b)?.0 .1 {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                feeds.push((a, (first, y - 1), Direction::South));
+                feeds.push((b, (first, y + 1), Direction::North));
+            }
+            Carry::Link(_) => {}
+            Carry::Output => exit = Some(((last, y), dir)),
+        }
+        if !matches!(lane.carry, Carry::Output) {
+            keepout.push((last + dir.delta().0, y));
+        }
+        belts.extend(
+            (lane.lo..=lane.hi)
+                .filter(|&x| Some(x) != routed)
+                .map(|x| (x, y, dir, Misc::None)),
+        );
+    }
+    for (&(m, child), &n) in direct.iter().zip(&hands) {
+        let (stage, x, y, _) = machines[m];
+        let dir = if stage == child {
+            Direction::East
+        } else {
+            Direction::West
+        };
+        for y in rng.sample(&[y, y + 1, y + 2], n) {
+            inserters.push(((x + 3, y), dir, Item::Inserter));
+        }
+    }
+
+    let tiles = |m: usize| {
+        let (_, x, y, _) = machines[m];
+        (0..3).flat_map(move |dx| (0..3).map(move |dy| (x + dx, y + dy)))
+    };
+    let mut taken: HashSet<Cell> = (0..machines.len()).flat_map(tiles).collect();
+    taken.extend(inserters.iter().map(|&(c, ..)| c));
+    taken.extend(belt_cells(&belts));
+    if taken.iter().any(|&c| !in_grid(c, s)) {
+        return None;
+    }
+    taken.extend(keepout);
+    if markers.iter().any(|m| taken.contains(&m.0)) {
+        return None;
+    }
+    taken.extend(markers.iter().map(|m| m.0));
+
+    let (exit, out_dir) = exit?;
+    let sink_in = works(&markers[0]);
+    // (source's faced cell, its facing, head, arrival direction) per route,
+    // shortest first.
+    let mut jobs: Vec<(Cell, Direction, Cell, Direction)> = Vec::new();
+    for &(item, head, arrive) in &feeds {
+        let from = source(item)?;
+        jobs.push((works(from), from.1, head, arrive));
+    }
+    jobs.sort_by_key(|&(from, _, head, _)| manhattan(from, head));
+    let mut paths: Vec<Vec<UgPlacement>> = Vec::new();
+    for (k, &(from, facing, head, arrive)) in jobs.iter().enumerate() {
+        // Every route end still to come stays clear.
+        let mut blocked = taken.clone();
+        blocked.extend([exit, sink_in]);
+        blocked.extend(jobs[k + 1..].iter().flat_map(|j| [j.0, j.2]));
+        let path = find_belt_path(
+            from,
+            head,
+            arrive,
+            s,
+            &blocked,
+            Underground::On(Some(facing)),
+        )?;
+        taken.extend(belt_cells(&path));
+        paths.push(path);
+    }
+    paths.push(find_belt_path(
+        exit,
+        sink_in,
+        sink_dir,
+        s,
+        &taken,
+        Underground::On(Some(out_dir)),
+    )?);
+    let routes: Vec<&[UgPlacement]> = paths.iter().map(Vec::as_slice).collect();
+    if tunnels_crossed(&routes, &[]) {
+        return None;
+    }
+
+    let size = s as usize;
+    let mut world = World::empty(size, size);
+    for &(v, x, y, _) in machines {
+        place_assembler(&mut world, x, y, stages[v].item as i64);
+    }
+    for &(pos, dir, kind) in &inserters {
+        place_inserter(&mut world, pos, dir, kind);
+    }
+    place_belts(&mut world, &belts);
+    for path in &paths {
+        place_belts(&mut world, path);
+    }
+    for &(pos, dir, item, is_source) in &markers {
+        let ent = if is_source { Item::Source } else { Item::Sink };
+        place_marker(&mut world, pos, ent, dir, item as i64);
+    }
+    let poles = place_poles(&mut world)?;
+
+    let (deliveries, unreachable) = calc_throughput(&build_graph(&world));
+    // What the machines could craft flat out, were every inserter fast
+    // enough.
+    let crafts = stages
+        .iter()
+        .map(|stage| am1_crafts(&stage.recipe) * stage.count as f64 / stage.ratio)
+        .fold(root_cap, f64::min);
+    if unreachable != 0 || factory_score(&deliveries) < MIN_REFERENCE_SHARE * crafts * made(0) {
+        return None;
+    }
+    // Every stage is needed: without its machines nothing reaches the sink.
+    for v in 1..stages.len() {
+        let mut without = world.clone();
+        for (x, y) in machines_of(v).flat_map(tiles) {
+            without.set(x as usize, y as usize, Channel::Entities, 0);
+        }
+        if world_throughput(&without) > 0.0 {
+            return None;
+        }
+    }
+
+    if rng.choice_index(2) == 1 {
+        world = flip_world_x(&world);
+    }
+    for _ in 0..rng.choice_index(4) {
+        world = rotate_world_cw(&world);
+    }
+    let total_entities = belts.len()
+        + paths.iter().map(Vec::len).sum::<usize>()
+        + inserters.len()
+        + machines.len()
+        + poles;
+    Some((world, total_entities))
+}
+
 /// Wrap a finished factory, but honor the rejection-sampling budget: a
 /// factory found on the very attempt that drove `count` to 0 is discarded
 /// (returns `None`), so an exhausted budget always means "no factory".
@@ -6894,6 +7637,109 @@ mod tests {
             assert!(built > 40, "{kind:?}: most seeds should build, got {built}");
             if depth >= 2 {
                 assert!(expansion_seen, "{kind:?}: no seed ever expanded the tree");
+            }
+        }
+    }
+
+    #[test]
+    fn test_recipe_tree_smoke() {
+        // Every build is a recipe-tree trial of its depth with a factory in
+        // it: edge markers working inward, one source per frontier item, a
+        // chain of `depth` machines down to a source, and every placed
+        // recipe's ingredients sourced or crafted. It flows with no orphans,
+        // and erasing any source or any one recipe's machines zeroes
+        // throughput. Grids of 16 and up see both one row and two.
+        fn stages_deep(
+            item: Item,
+            crafted: &HashSet<Item>,
+            index: &HashMap<Item, Recipe>,
+        ) -> usize {
+            let below = index[&item].consumes.iter().map(|&(i, _)| i);
+            let below = below.filter(|i| crafted.contains(i));
+            1 + below
+                .map(|i| stages_deep(i, crafted, index))
+                .max()
+                .unwrap_or(0)
+        }
+        let index = trial_recipes();
+        for (kind, depth) in [
+            (LessonKind::RecipeTreeDepth2, 2usize),
+            (LessonKind::RecipeTreeDepth3, 3),
+            (LessonKind::RecipeTreeDepth4, 4),
+        ] {
+            for (size, seeds) in [(15usize, 20u64), (18, 40), (24, 20)] {
+                let mut rows_seen: HashSet<usize> = HashSet::new();
+                for seed in 0..seeds {
+                    let ctx = format!("{kind:?} size={size} seed={seed}");
+                    let f = build_factory(size, kind, seed, true)
+                        .unwrap_or_else(|| panic!("{ctx}: no build"));
+                    let (tp, unreachable) = tp_unreachable(&f.world);
+                    assert!(tp > 0.0, "{ctx}");
+                    assert_eq!(unreachable, 0, "{ctx}");
+
+                    let mut sink = None;
+                    let mut sources: Vec<(usize, usize, Item)> = Vec::new();
+                    let mut machines: Vec<(usize, usize, Item)> = Vec::new();
+                    for x in 0..size {
+                        for y in 0..size {
+                            let cell = (x as i64, y as i64);
+                            let dir = f.world.direction_at(x, y);
+                            let inward = inward_normals(cell, size as i64);
+                            let item = f.world.item_at(x, y);
+                            match f.world.entity_at(x, y) {
+                                Some(Item::Source) => {
+                                    assert!(inward.contains(&dir), "{ctx}");
+                                    sources.push((x, y, item.unwrap()));
+                                }
+                                Some(Item::Sink) => {
+                                    assert!(inward.contains(&dir.opposite()), "{ctx}");
+                                    sink = item;
+                                }
+                                Some(Item::AssemblingMachine1) => {
+                                    machines.push((x, y, item.unwrap()));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let sink = sink.unwrap();
+                    let fed: HashSet<Item> = sources.iter().map(|s| s.2).collect();
+                    let crafted: HashSet<Item> = machines.iter().map(|m| m.2).collect();
+                    assert_eq!(fed.len(), sources.len(), "{ctx}");
+                    assert!(frontier_covers(sink, &fed, &index), "{ctx}");
+                    assert!(chain_reaches(sink, depth, &fed, &index), "{ctx}");
+                    assert!(stages_deep(sink, &crafted, &index) >= depth, "{ctx}");
+                    for &item in &crafted {
+                        let mut needs = index[&item].consumes.iter().map(|&(i, _)| i);
+                        assert!(
+                            needs.all(|i| fed.contains(&i) || crafted.contains(&i)),
+                            "{ctx}"
+                        );
+                    }
+
+                    for &(x, y, _) in &sources {
+                        let mut without = f.world.clone();
+                        without.set(x, y, Channel::Entities, 0);
+                        assert_eq!(tp_unreachable(&without).0, 0.0, "{ctx} ({x},{y})");
+                    }
+                    for &item in &crafted {
+                        let mut without = f.world.clone();
+                        for &(x, y, _) in machines.iter().filter(|m| m.2 == item) {
+                            without.set(x, y, Channel::Entities, 0);
+                        }
+                        assert_eq!(tp_unreachable(&without).0, 0.0, "{ctx} {item:?}");
+                    }
+
+                    let xs: HashSet<usize> = machines.iter().map(|m| m.0).collect();
+                    let ys: HashSet<usize> = machines.iter().map(|m| m.1).collect();
+                    rows_seen.insert(xs.len().min(ys.len()) / 3);
+                }
+                let expected: &[usize] = if size < 16 { &[1] } else { &[1, 2] };
+                assert_eq!(
+                    rows_seen,
+                    expected.iter().copied().collect(),
+                    "{kind:?} {size}"
+                );
             }
         }
     }
