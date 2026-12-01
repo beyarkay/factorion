@@ -121,6 +121,9 @@ class RlArgs(SharedArgs):
     """strength of the multiplicative entity-cost discount on the reward. Each
     entity costs its per-output recursively-expanded raw-item count plus
     cumulative craft time."""
+    fixed_tasks: int = 16
+    """train on this many factories over and over instead of fresh ones (0 =
+    fresh): how far the builds of one task can be pushed"""
     eval_every: int = 50
     """run the held-out generation eval every N iterations (and on the last)"""
     amp: bool = True

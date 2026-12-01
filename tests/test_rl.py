@@ -36,6 +36,14 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
     assert stats["losses/raft"] > 0
 
 
+def test_fixed_tasks_repeat():
+    stream = _factories(RlArgs(fixed_tasks=3))
+    tasks = [next(stream) for _ in range(6)]
+    assert all(a[1] is b[1] for a, b in zip(tasks[:3], tasks[3:]))
+    fresh = _factories(RlArgs(fixed_tasks=0))
+    assert next(fresh)[1] is not next(fresh)[1]
+
+
 def test_rl_trains_a_denoiser_checkpoint(tmp_path):
     """`rl.py --start-from <denoiser>` runs end to end and saves a checkpoint
     the denoiser loader reads back."""

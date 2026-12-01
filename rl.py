@@ -14,6 +14,7 @@ Usage:
     python rl.py --start-from <sft run id or .pt> --total-timesteps 3000000
 """
 
+import itertools
 import os
 import random
 import time
@@ -50,21 +51,26 @@ _CHUNK = 256
 def _signature(args: RlArgs) -> str:
     return (
         f"raft-s{args.size}-lr{args.lr:g}-g{args.groups}x{args.group_size}"
-        f"-t{args.temperature:g}-sft{args.sft_coef:g}"
+        f"-t{args.temperature:g}-sft{args.sft_coef:g}-fixed{args.fixed_tasks}"
         f"-from{os.path.basename(str(args.start_from)).removesuffix('.pt')}-seed{args.seed}"
     )
 
 
 def _factories(args: RlArgs) -> Iterator[tuple[LessonKind, Factory]]:
-    """Fresh training factories forever, kinds drawn uniformly."""
+    """Training factories forever, kinds drawn uniformly: fresh ones, or the
+    first `fixed_tasks` of them on repeat."""
     rng = random.Random(args.seed)
     seed = _TRAIN_SEED_BASE + args.seed * 10_000_000
-    while True:
+    fixed: list[tuple[LessonKind, Factory]] = []
+    while len(fixed) < args.fixed_tasks or not args.fixed_tasks:
         kind = rng.choice(TRAINING_KINDS)
         seed += 1
         factory = build_lesson(kind, seed, args.size, args.box_frac)
         if factory is not None:
-            yield kind, factory
+            fixed.append((kind, factory))
+            if not args.fixed_tasks:
+                yield fixed.pop()
+    yield from itertools.cycle(fixed)
 
 
 def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
