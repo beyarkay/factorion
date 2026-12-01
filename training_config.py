@@ -121,6 +121,14 @@ class RlArgs(SharedArgs):
     """strength of the multiplicative entity-cost discount on the reward. Each
     entity costs its per-output recursively-expanded raw-item count plus
     cumulative craft time."""
+    archive_size: int = 16384
+    """best builds kept for replay, oldest dropped first (0 = none): a build
+    that matches its reference is otherwise trained toward once and lost"""
+    archive_min_thput: float = 0.9
+    """throughput a best build needs, as a fraction of its reference's, to
+    enter the archive"""
+    archive_coef: float = 0.5
+    """weight of the denoising loss on a batch of `groups` archived builds"""
     eval_every: int = 50
     """run the held-out generation eval every N iterations (and on the last)"""
     amp: bool = True
