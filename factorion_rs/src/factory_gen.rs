@@ -5605,9 +5605,9 @@ fn finish(
     })
 }
 
-/// Power every entity that needs it with medium poles on free tiles, greedily
-/// on the tile powering the most unpowered entities among those whose pole
-/// would be live. When no live tile helps, a relay goes on the live tile
+/// Power every unpowered entity that needs it with medium poles on free tiles,
+/// greedily on the tile powering the most unpowered entities among those whose
+/// pole would be live. When no live tile helps, a relay goes on the live tile
 /// nearest one that would. Returns the number of poles placed, `None` when
 /// some entity can't be powered (the builder then tries another layout).
 pub fn place_poles(world: &mut World) -> Option<usize> {
@@ -5628,8 +5628,16 @@ pub fn place_poles(world: &mut World) -> Option<usize> {
                 .collect()
         })
         .collect();
-    let mut unpowered: Vec<&Vec<Cell>> = units.iter().collect();
-    let mut placed: Vec<PlacedPole> = Vec::new();
+    let power = PowerMap::of(world);
+    let on = |&(x, y): &Cell| world.in_bounds(x, y) && power.tile(x as usize, y as usize);
+    let mut unpowered: Vec<&Vec<Cell>> = units.iter().filter(|u| !u.iter().any(on)).collect();
+    // A pole on a powered tile is live, so new poles may wire to it.
+    let mut placed: Vec<PlacedPole> = (0..w)
+        .flat_map(|x| (0..h).map(move |y| (x, y)))
+        .filter(|&(x, y)| !anchor_of.contains_key(&(x, y)) && power.tile(x, y))
+        .filter_map(|(x, y)| PlacedPole::new(world.entity_at(x, y)?, x as i64, y as i64))
+        .collect();
+    let existing = placed.len();
     let outside = Outside::of(world);
     while !unpowered.is_empty() {
         let free: Vec<Cell> = (0..w as i64)
@@ -5682,7 +5690,7 @@ pub fn place_poles(world: &mut World) -> Option<usize> {
         let near = |t: &Cell| (t.0 - pick.0).abs() <= supply && (t.1 - pick.1).abs() <= supply;
         unpowered.retain(|u| !u.iter().any(near));
     }
-    Some(placed.len())
+    Some(placed.len() - existing)
 }
 
 #[cfg(test)]
