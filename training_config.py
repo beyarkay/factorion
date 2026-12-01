@@ -121,6 +121,9 @@ class RlArgs(SharedArgs):
     """strength of the multiplicative entity-cost discount on the reward. Each
     entity costs its per-output recursively-expanded raw-item count plus
     cumulative craft time."""
+    tile_cost_scale: float = 0.01
+    """strength of the multiplicative discount on the reward per tile built:
+    of two builds with one throughput, the smaller wins"""
     eval_every: int = 50
     """run the held-out generation eval every N iterations (and on the last)"""
     amp: bool = True
