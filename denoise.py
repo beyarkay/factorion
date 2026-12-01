@@ -290,19 +290,37 @@ class DenoiserUNet(nn.Module):
     multiple of the total stride and cropped back, so any size runs.
     """
 
-    def __init__(self, width=128, levels=2, blocks=2, attn_layers=4, attn_heads=8, dropout=0.0, embed_dim=16):
+    def __init__(
+        self, width=128, levels=2, blocks=2, attn_layers=4, attn_heads=8, dropout=0.0, embed_dim=16, item_dim=64
+    ):
         super().__init__()
         self.arch = dict(
             width=width, levels=levels, blocks=blocks, attn_layers=attn_layers, attn_heads=attn_heads,
-            dropout=dropout, embed_dim=embed_dim,
+            dropout=dropout, embed_dim=embed_dim, item_dim=item_dim,
         )
         self.amp = False
         self.stride = 2 ** (levels - 1)
         self.head_sizes = [N_TYPES, N_RECIPES, N_PARTS]
         self.part_embed = nn.Embedding(N_PARTS, embed_dim)
-        in_ch = 3 * embed_dim + len(Direction) + len(Misc) + 3
+        in_ch = 2 * embed_dim + item_dim + len(Direction) + len(Misc) + 3
         self.ent_embed = nn.Embedding(len(entities), embed_dim)
-        self.item_embed = nn.Embedding(len(items), embed_dim)
+        self.item_embed = nn.Embedding(len(items), item_dim)
+        # Each hop mixes into an item what it is made of and what it goes
+        # into: two hops reach an ingredient's ingredient.
+        self.recipe_hops = nn.ModuleList(nn.Linear(2 * item_dim, item_dim) for _ in range(2))
+        self.recipe_bias = nn.Parameter(torch.zeros(N_RECIPES))
+        made_of = torch.zeros(len(items), len(items))
+        ids = {item.name: value for value, item in items.items()}
+        for name, recipe in recipes.items():
+            for ingredient in recipe.consumes:
+                if name in ids and ingredient in ids:
+                    made_of[ids[name], ids[ingredient]] = 1.0
+        self.made_of: torch.Tensor
+        self.goes_into: torch.Tensor
+        self.recipe_ids: torch.Tensor
+        self.register_buffer("made_of", made_of / made_of.sum(1, keepdim=True).clamp(min=1), persistent=False)
+        self.register_buffer("goes_into", made_of.T / made_of.T.sum(1, keepdim=True).clamp(min=1), persistent=False)
+        self.register_buffer("recipe_ids", torch.tensor(RECIPES), persistent=False)
         self.stem = nn.Conv2d(in_ch, width, 3, padding=1)
         chans = [width * 2**i for i in range(levels)]
         self.enc = nn.ModuleList()
@@ -326,21 +344,29 @@ class DenoiserUNet(nn.Module):
             self.dec.append(nn.Sequential(*(_ResBlock(2 * ch if j == 0 else ch, ch, dropout) for j in range(blocks))))
             c = ch
         self.head = nn.Sequential(
-            nn.GroupNorm(math.gcd(32, c), c), nn.SiLU(), nn.Conv2d(c, sum(self.head_sizes), 1)
+            nn.GroupNorm(math.gcd(32, c), c), nn.SiLU(), nn.Conv2d(c, N_TYPES + item_dim + N_PARTS, 1)
         )
         # The noise distribution is part of the model: generation must start
         # from the same distribution training corrupted with.
         self.noise_prior: torch.Tensor
         self.register_buffer("noise_prior", torch.full((N_TYPES,), 1.0 / N_TYPES))
 
-    def _embed(self, s):
+    def _items(self):
+        """An embedding per item that carries its place in the recipe graph,
+        so a recipe the lessons never showed is still readable."""
+        e = self.item_embed.weight
+        for hop in self.recipe_hops:
+            e = e + hop(torch.cat([self.made_of @ e, self.goes_into @ e], dim=1))
+        return e
+
+    def _embed(self, s, item_table):
         # One-hot matmuls rather than lookups: an embedding's backward
         # scatter-adds every tile into a few rows, and the atomics contend.
         def lookup(emb, idx):
             return F.one_hot(idx, emb.num_embeddings).to(emb.weight.dtype) @ emb.weight
 
         ent = lookup(self.ent_embed, s[:, _CH_ENT]).permute(0, 3, 1, 2)
-        item = lookup(self.item_embed, s[:, _CH_ITEMS]).permute(0, 3, 1, 2)
+        item = (F.one_hot(s[:, _CH_ITEMS], len(item_table)).to(item_table.dtype) @ item_table).permute(0, 3, 1, 2)
         onehots = [
             F.one_hot(s[:, _CH_DIR], len(Direction)).permute(0, 3, 1, 2).float(),
             F.one_hot(s[:, _CH_MISC], len(Misc)).permute(0, 3, 1, 2).float(),
@@ -396,7 +422,8 @@ class DenoiserUNet(nn.Module):
         # Zero padding is a wall tile: the off-grid world is unbuildable.
         s = F.pad(s, (0, ph, 0, pw))
         with torch.autocast(s.device.type, dtype=torch.bfloat16, enabled=self.amp):
-            h = self.stem(self._embed(s).contiguous(memory_format=torch.channels_last))
+            item_table = self._items()
+            h = self.stem(self._embed(s, item_table).contiguous(memory_format=torch.channels_last))
             skips = []
             for i, blocks in enumerate(self.enc):
                 h = blocks(h)
@@ -415,7 +442,11 @@ class DenoiserUNet(nn.Module):
                 if not isinstance(up, nn.Identity):
                     h = up(F.interpolate(h, scale_factor=2, mode="nearest"))
                 h = blocks(torch.cat([h, skip], dim=1))
-            out = self.head(h)
+            types, wanted, parts = self.head(h).split([N_TYPES, self.arch["item_dim"], N_PARTS], dim=1)
+            # A tile's recipe logits: how well each recipe's item matches
+            # what the tile asks for.
+            recipe = torch.einsum("bdwh,rd->brwh", wanted, item_table[self.recipe_ids].to(wanted.dtype))
+            out = torch.cat([types, recipe + self.recipe_bias.view(1, -1, 1, 1).to(recipe.dtype), parts], dim=1)
         return out[:, :, :W, :H].float()
 
 

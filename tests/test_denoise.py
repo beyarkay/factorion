@@ -202,3 +202,18 @@ def test_eval_pools_trials_apart_and_records_each_factory():
     assert set(out["per_kind@3"]) == {k.name for k in kinds}
     assert out["thput@3"] >= out["thput@1"]
     assert [(r["seed"], r["kind"]) for r in records] == [(s, k.name) for s, k, _ in factories]
+
+
+def test_item_embeddings_carry_the_recipe_graph():
+    """Moving an ingredient's embedding moves what is made of it, and nothing
+    the recipe graph doesn't link to it."""
+    from factorion import items
+
+    ids = {item.name: value for value, item in items.items()}
+    model = DenoiserUNet(**TINY)
+    before = model._items().detach().clone()
+    with torch.no_grad():
+        model.item_embed.weight[ids["iron_plate"]] += 1.0
+    moved = (model._items() - before).abs().sum(1)
+    assert moved[ids["iron_gear_wheel"]] > 0 and moved[ids["transport_belt"]] > 0
+    assert moved[ids["empty"]] == 0
