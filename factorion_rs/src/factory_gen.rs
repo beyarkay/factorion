@@ -4162,7 +4162,19 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
     if s < 8 {
         return None;
     }
-    let pool = two_stage_recipes()?;
+    let one_source = |t: &TwoStage| !t.raw.is_two() && t.raw == t.others;
+    // Rows north of the machines: the lanes and their inserters, plus two for
+    // a shared source's splitter and its feed tiles, or one for a side-loaded
+    // head's outer flank.
+    let north = |t: &TwoStage| {
+        if one_source(t) {
+            4
+        } else {
+            2 + i64::from(t.raw.is_two() || t.others.is_two())
+        }
+    };
+    let fits = |t: &TwoStage| north(t) + 6 <= s;
+    let pool = NonEmpty::from_vec(two_stage_recipes()?.into_iter().filter(fits).collect())?;
     let mut count = (500).max(size * size * 16);
 
     while count > 0 {
@@ -4176,7 +4188,7 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
             raw,
             others,
         } = stages;
-        let shared = !raw.is_two() && raw == others;
+        let shared = one_source(stages);
         // A side-loaded lane's head needs a free column past its end of the
         // row.
         let (west, east) = (i64::from(raw.is_two()), i64::from(others.is_two()));
@@ -4188,9 +4200,7 @@ fn build_intermediate_belt_2in(size: usize, rng: &mut Rng) -> Option<BuiltFactor
         let n_x = rng.randint(1, n_asm - 1);
         let row_w = 3 * n_asm + gap * (n_asm - 1);
         let ax0 = rng.randint(west, s - east - row_w);
-        // A shared source's splitter and its feed tiles need two more rows, a
-        // side-loaded head's outer flank one.
-        let ay = rng.randint(if shared { 4 } else { 2 + west.max(east) }, s - 6);
+        let ay = rng.randint(north(stages), s - 6);
         let (top_y, mid_y, out_y) = (ay - 2, ay + 4, ay + 5);
 
         let mut asm: Vec<(i64, Item)> = Vec::new();
@@ -6393,6 +6403,16 @@ mod tests {
             }
         }
         assert!(shared > 0 && split > 0, "shared={shared} split={split}");
+    }
+
+    #[test]
+    fn test_intermediate_belt_2in_fits_the_smallest_grid() {
+        // Eight rows leave none for a splitter or a side-loaded head, so only
+        // the recipes that need neither are drawn there.
+        let built = (0..40u64)
+            .filter(|&seed| build_factory(8, LessonKind::IntermediateBelt2In, seed, true).is_some())
+            .count();
+        assert!(built >= 36, "only {built}/40 built");
     }
 
     #[test]
