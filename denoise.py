@@ -497,6 +497,13 @@ def entity_cost(world_CWH: np.ndarray, cost_scale: float) -> tuple[float, float]
     return cost, 1.0 / (1.0 + cost_scale * cost)
 
 
+def free_tiles(world_CWH) -> int:
+    """Tiles a factory may build on."""
+    w = np.asarray(world_CWH)
+    ent = w[_CH_ENT]
+    return int(((w[_CH_FOOTPRINT] != _FOOTPRINT_UNAVAILABLE) & (ent != _SOURCE_ENT_ID) & (ent != _SINK_ENT_ID)).sum())
+
+
 def built_tiles(world_CWH) -> int:
     """Tiles a factory occupies, its markers and walls aside."""
     w = np.asarray(world_CWH)
@@ -590,8 +597,10 @@ def run_denoise_eval(
     `"trial_thput@n"` / `"per_kind@n"` for n in 1, 8 (when ≤ best_of) and
     best_of — best-of-n reads the first n chains — plus chain-level
     convergence and, of the selected factories, the dangling-inserter and
-    unpowered counts, the mean tiles built, `"tile_eff"` and `"beat_frac"`
-    (the share of lessons out-producing their reference).
+    unpowered counts, the mean tiles built, `"tile_eff"`, `"beat_frac"`
+    (the share of lessons out-producing their reference), `"active"` (the
+    share of buildable tiles the build's throughput needs; lessons, trials)
+    and `"useful"` (the share of built tiles it needs).
     `records` collects one dict (seed, kind, thput, render, ...) per factory.
     """
     from factorion import blank_entities, render_factory
@@ -626,6 +635,7 @@ def run_denoise_eval(
     for n in ns:
         lesson, trial, per_kind = [], [], {}
         tile_eff, tiles = [], ([], [])  # lesson, trial
+        picked = []
         dangling = [0, 0, 0, 0]  # lesson in/out, trial in/out
         unpowered = [0, 0]  # lesson, trial
         for (s, kind, factory), rs in zip(factories, results):
@@ -634,6 +644,7 @@ def run_denoise_eval(
             (trial if is_trial else lesson).append(best["thput"])
             per_kind.setdefault(kind.name, []).append(best["thput"])
             if n == best_of:
+                picked.append(best["world"])
                 tiles[is_trial].append(best["tiles"])
                 if not is_trial:
                     tile_eff.append(best["thput"] * built_tiles(factory.world_CWH) / max(best["tiles"], 1))
@@ -659,6 +670,15 @@ def run_denoise_eval(
         out[f"trial_thput@{n}"] = float(np.mean(trial)) if trial else 0.0
         out[f"per_kind@{n}"] = {k: float(np.mean(v)) for k, v in per_kind.items()}
         if n == best_of:
+            lean = factorion_rs.py_prune(np.ascontiguousarray(np.stack(picked).transpose(0, 2, 3, 1)).astype(np.int64))
+            needed = np.array([built_tiles(w) for w in lean.transpose(0, 3, 1, 2)], dtype=float)
+            trials = np.array([LESSON_IS_TRIAL[kind] for _, kind, _ in factories])
+            free = np.array([free_tiles(f.world_CWH) for _, _, f in factories], dtype=float)
+            built = np.array([built_tiles(w) for w in picked], dtype=float)
+            # Tiles the build's throughput needs, over the buildable tiles
+            # and over the tiles built.
+            out["active"] = [float(np.mean((needed / np.maximum(free, 1))[m])) if m.any() else 0.0 for m in (~trials, trials)]
+            out["useful"] = float(np.mean((needed / np.maximum(built, 1))[~trials])) if (~trials).any() else 0.0
             out["dangling"] = dangling
             out["unpowered"] = unpowered
             # Throughput per built tile over the reference's: above 1, the

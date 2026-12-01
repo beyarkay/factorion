@@ -134,6 +134,15 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 | [#425](https://github.com/beyarkay/factorion/pull/425) | ✅ | KL penalty to frozen SFT reference (divergence_penalty, default 0.02, sweep suggests ~0.002); per-head closed-form KL, EOT excluded |
 | [#427](https://github.com/beyarkay/factorion/pull/427) | ✅ | Independent WSD LR envelopes for PPO actor and critic: mixed per-lesson, FACTORY_N/TRIAL_1 slightly better, budget-independent LR |
 | [#484](https://github.com/beyarkay/factorion/pull/484) | ⏳ | RL for the denoiser from dr17bmik. GRPO policy gradient barely moved eval (gradient cosine between 128-rollout batches ≤ 0.09). Online RAFT (denoising loss toward each factory's best build, SFT anchor on the references) took 20M-step eval/thput@1 0.94→1.06, @8 1.32→1.41, trial@1 0.40→0.53, most of it by 3M. Best of 32 refined builds at temperature 1.5 with anchor 0.3: @8 1.33→1.56 in 3.3M steps and climbing; @1 stuck near 1.03 in every config; no anchor hurt @1; hot builds without refinement collapsed |
+| [#514](https://github.com/beyarkay/factorion/pull/514) | ⏳ | RAFT reward discounted per tile built (`tile_cost_scale` 0.01), 18×18: tiles 134 vs 141 and `tile_eff` 0.90 vs 0.87 at equal `eval/thput@8` (1.016 vs 1.023, 5M steps from a 5M base); holds tight-box throughput where plain RAFT loses it (0.70 vs 0.62) |
+| [#515](https://github.com/beyarkay/factorion/pull/515) | ❌ | RAFT on 16 fixed tasks: typical build 0.31→0.94, best of 32 1.04→1.30, flat from 1.7M steps; finds a denser motif where another lesson kind has one (4→8 assemblers, 2.18×) and sits at exactly 1.00 elsewhere; diagnostic, closed |
+| [#518](https://github.com/beyarkay/factorion/pull/518) | ❌ | Goal conditioning (a token for the items/s to deliver, hindsight-labelled in RAFT): SFT matches the unconditioned base and asking for 2× gives no more (0.738 vs 0.734); RAFT 0.71→0.84 with 2× still below matched; the token is ignored |
+| [#520](https://github.com/beyarkay/factorion/pull/520) | ⏭️ | RAFT on lessons squeezed below their reference's footprint: no gain on squeezed evals alone (0.528→0.553), tiles 117→141; superseded by #523 |
+| [#522](https://github.com/beyarkay/factorion/pull/522) | ⏳ | RAFT replays a 16k FIFO archive of best builds ≥ 0.9 of their reference: `eval/thput@8` 1.063 vs control 1.023, `@1` 0.608 vs 0.583 (5M steps, EMA eval, one seed) |
+| [#523](https://github.com/beyarkay/factorion/pull/523) | ⏳ | RAFT with the room randomised (30% squeezed, 30% whole grid, 40% as generated): open-field `thput@8` 1.04→1.16, two rows less 0.69→0.71, three tiles walled 0.63→0.64, ordinary eval equal to control |
+| [#525](https://github.com/beyarkay/factorion/pull/525) | ⏳ | RAFT powers each build's unpowered machines before scoring (`denoise.repower`): `eval/unpowered@8` 1134 vs 1531, `eval/thput@8` 1.066 vs 1.023; offline the same repair is worth `thput@1` 0.47→0.58 on the base |
+| [#526](https://github.com/beyarkay/factorion/pull/526) | ⏳ | Room + archive + tile cost + power repair together: best arm of its round on every axis at 3.3M steps (`thput@8` 1.071, `@1` 0.62, unpowered 851, open 1.25, tiles 126) |
+| [#527](https://github.com/beyarkay/factorion/pull/527) | ⏳ | RAFT builds depth-2 trials as two single-stage tasks either side of a cut and joins them (`stitch.decompose`): offline 5 of 30 cuttable trials yield a working two-stage factory where direct best-of-32 yields 2, with intermediates no lesson shows |
 
 ### Reward
 
@@ -204,6 +213,7 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 | [#457](https://github.com/beyarkay/factorion/pull/457) | ⏳ | Hold MEMORISE out of SFT stream: FACTORY builds packed rows more but 1-seed val/thput 0.557 vs 0.828 (MEMORISE collapses) |
 | [#459](https://github.com/beyarkay/factorion/pull/459) | ⏳ | HACK: SFT on FACTORY_1/2 only: 100M val/thput 0.899, FACTORY_1 0.989, FACTORY_2 0.785; not for merge |
 | [#461](https://github.com/beyarkay/factorion/pull/461) | ⏳ | 13 full-factory lessons (1-4 ingredients) replace MEMORISE/belt lessons in training: 100M SFT val/thput 0.196, OPPOSITE_SIDES_1IN ~0.9, rest low |
+| [#528](https://github.com/beyarkay/factorion/pull/528) | ⏳ | Two-stage lessons draw 115 (product, intermediate) pairs instead of 17 (79 of the 124 products a depth-2 trial can ask for) via shared two-lane belts; 74 of 80 new references within 10% of headless Factorio |
 
 ### Engine & game mechanics
 
@@ -244,6 +254,7 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 | [#506](https://github.com/beyarkay/factorion/pull/506) | ⏳ | Score loops at their steady state instead of zeroing: sweep the cut-back-edge pass to a fixed point, back up splitters/inserters on loops; 34 active community balancers + 8 hand-built loops match headless Factorio (geometric-series ratio splits exact), acyclic graphs bit-identical |
 | [#509](https://github.com/beyarkay/factorion/pull/509) | ⏳ | An underground's tunnel passes under undergrounds at right angles instead of ending at them; unparks 7 community balancers (8→8 was 7.5 on four outputs, now 15), all matching headless Factorio, generated lessons unchanged |
 | [#513](https://github.com/beyarkay/factorion/pull/513) | ⏳ | A marker touching an assembler no longer feeds/drains it without an inserter (the game's marker is a belt): reward exploit found by a random-edit hill-climb on the references in ~10 s (4 machines 0.54/s → 2 machines + 1 on the source 1.43/s); no generator relied on it |
+| [#519](https://github.com/beyarkay/factorion/pull/519) | ⏳ | Landfill takes 50 stone not 20 (parity: 0.172/s predicted, 0.071/s measured); shotgun and combat shotgun ingredient counts were permuted |
 | [#517](https://github.com/beyarkay/factorion/pull/517) | ⏳ | An inserter lying along an assembler's edge no longer connects to it (engine 0.43/s, headless Factorio 0): second reward exploit from replaying the hill-climb's 24 biggest gains in the game; worth up to +0.86 items/s of phantom input per inserter |
 
 ### Metrics & eval
@@ -282,6 +293,7 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 | [#407](https://github.com/beyarkay/factorion/pull/407) | ✅ | CI reports use end-of-run means (last 2% of points) not run summary max/last point; e.g. 0.978 summary vs 0.937 real |
 | [#433](https://github.com/beyarkay/factorion/pull/433) | ❌ | Log structural inserter failures via Rust graph: SFT 5M val +0.025 but runtime 38m->54m, not worth merging; replaced by #451 |
 | [#451](https://github.com/beyarkay/factorion/pull/451) | ✅ | Log dangling-inserter counts (no input/no output) from greedy eval; 20M SFT shows 20/19 all in MEMORISE |
+| [#511](https://github.com/beyarkay/factorion/pull/511) | ⏳ | 18×18 harness: density metrics in the generation eval (`tiles`, `tile_eff`, `beat_frac`), `rollout/diversity` (0.34–0.39 start to end of every RAFT run: no collapse), EMA eval for RAFT (raw weights swung ±0.05–0.15 between evals) |
 
 ### Speed
 
@@ -323,6 +335,8 @@ One line per PR, all ~360 of them, so an idea can be checked against what has al
 - [#33](https://github.com/beyarkay/factorion/pull/33) ✅ Move ideas/proposals from docs to GitHub issues; delete FUTURE_LESSONS.md
 - [#49](https://github.com/beyarkay/factorion/pull/49) ↩️ Switch CI GPU to RTX 4090, 10 seeds parallel; merged outside review, reverted (#50) then re-landed as #52
 - [#50](https://github.com/beyarkay/factorion/pull/50) · Revert of #49 so it could be re-landed with benchmarks; closed (already merged outside PR)
+- [#512](https://github.com/beyarkay/factorion/pull/512) ✅ Pin runpod below 2.0: every `/ci` launch had failed since 2026-10-30 (`REST API v2 does not support: support_public_ip`)
+- [#516](https://github.com/beyarkay/factorion/pull/516) ❌ Debug timers: an SFT eval stalls intermittently on some pods (20–40 s per `tokens_to_state` call, cause unknown); SFT is 2.8× slower on A5000/A6000 than on a 6000 Ada; the unrolled second pass costs 2–3.5× the first
 - [#51](https://github.com/beyarkay/factorion/pull/51) ✅ Rust code quality: deny panic/unwrap clippy lints, remove Box<dyn>, single flow_rate source; pure refactor
 - [#52](https://github.com/beyarkay/factorion/pull/52) ✅ Re-land of #49: CI GPU to RTX 4090 (2.6x cheaper), 10 parallel seeds, VRAM monitoring; bench identical
 - [#53](https://github.com/beyarkay/factorion/pull/53) ✅ Fix W&B artifact name containing spaces that broke CI benchmark baselines
