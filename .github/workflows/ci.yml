@@ -76,7 +76,7 @@ jobs:
           # imported by the tested modules are installed.
           uv pip install --system pytest pytest-timeout maturin ty==0.0.19 lupa
           uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
-          uv pip install --system numpy networkx tyro tqdm matplotlib wandb runpod requests
+          uv pip install --system numpy networkx tyro tqdm matplotlib wandb "runpod<2" requests
       - name: Build and install factorion_rs
         run: cd factorion_rs && maturin build --release --out dist && uv pip install --system dist/*.whl
       # Shares this job's interpreter rather than paying for a second torch
