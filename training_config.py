@@ -114,6 +114,9 @@ class RlArgs(SharedArgs):
     temperature: float = 1.0
     """sampling temperature of the builds: hotter widens the best of a
     group without hurting the typical build (the eval keeps 1.0)"""
+    train_belt_labels: bool = False
+    """train the belts' item labels toward the builds; off, RL keeps the
+    labels SFT taught (training them collapses RAFT, #561/#565)"""
     sft_coef: float = 0.3
     """weight of SFT's denoising loss on each iteration's lesson references
     (the best builds' loss weighs 1)"""

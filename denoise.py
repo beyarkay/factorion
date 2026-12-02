@@ -147,6 +147,7 @@ def _luts(device: torch.device) -> SimpleNamespace:
     return SimpleNamespace(
         types=t(_TYPES_NP), recipes=t(_RECIPES_NP), type_lut=t(_TYPE_LUT_NP), recipe_lut=t(_RECIPE_LUT_NP),
         recipe_valid=t(_RECIPE_VALID_NP), n_recipes=t(_N_RECIPES_OF_NP), recipe_table=t(_RECIPE_TABLE_NP),
+        is_belt=t(np.isin(_TYPES_NP[:, 0], _BELT_ENT_IDS)),
         n_parts=t(_N_PARTS_OF_NP), part_table=t(_PART_TABLE_NP),
         part_valid=t(_PART_VALID_NP), tile_cost=t(_TYPE_TILE_COST_NP),
     )
@@ -316,6 +317,7 @@ class DenoiserUNet(nn.Module):
             dropout=dropout, embed_dim=embed_dim,
         )
         self.amp = False
+        self.train_belt_labels = True
         self.stride = 2 ** (levels - 1)
         self.head_sizes = [N_TYPES, N_RECIPES, N_PARTS]
         self.part_embed = nn.Embedding(N_PARTS, embed_dim)
@@ -402,7 +404,7 @@ class DenoiserUNet(nn.Module):
         tl, rl, pl = logits.split(self.head_sizes, dim=1)
         return {
             "type": ce(tl, typ, freef),
-            "recipe": ce(rl, rec, ((L.n_recipes[typ] > 1) & free).float()),
+            "recipe": ce(rl, rec, ((L.n_recipes[typ] > 1) & free & (self.train_belt_labels | ~L.is_belt[typ])).float()),
             "part": ce(pl, part, (L.n_parts[typ] > 1).float() * freef),
             "cost": (F.softmax(tl, dim=1) * L.tile_cost.view(1, -1, 1, 1)).sum(1).mul(freef).sum() / n_free,
         }

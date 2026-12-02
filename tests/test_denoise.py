@@ -233,3 +233,18 @@ def test_eval_pools_trials_apart_and_records_each_factory():
     assert set(out["per_kind@3"]) == {k.name for k in kinds}
     assert out["thput@3"] >= out["thput@1"]
     assert [(r["seed"], r["kind"]) for r in records] == [(s, k.name) for s, k, _ in factories]
+
+
+def test_belt_labels_can_be_left_out_of_the_loss():
+    """With `train_belt_labels` off, a wrong belt label costs nothing, while
+    an assembler's recipe still does."""
+    model = DenoiserUNet(**TINY)
+    state, toks = _tokens(_factory(15, LessonKind.MIRRORED_2IN, 0).world_CWH)
+    clean = [torch.from_numpy(t)[None] for t in toks]
+    logits = model(state.long())
+    belt = torch.from_numpy(np.isin(state[0, Channel.ENTITIES.value].numpy(), _BELT_ENT_IDS))[None]
+    wrong_belts = (clean[0], torch.where(belt, (clean[1] + 1) % model.head_sizes[1], clean[1]), clean[2])
+    model.train_belt_labels = False
+    assert torch.isclose(model.losses(logits, wrong_belts, free_mask(state))["recipe"], model.losses(logits, clean, free_mask(state))["recipe"])
+    model.train_belt_labels = True
+    assert not torch.isclose(model.losses(logits, wrong_belts, free_mask(state))["recipe"], model.losses(logits, clean, free_mask(state))["recipe"])

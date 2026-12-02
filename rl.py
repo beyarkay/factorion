@@ -147,6 +147,7 @@ def train_rl(args: RlArgs):
     )
     assert_device_ok(device)
     model = load_denoiser(resolve_checkpoint(args.start_from, args.wandb_project_name, args.wandb_entity)[0], device)
+    model.train_belt_labels = args.train_belt_labels
     model.amp = args.amp and device.type == "cuda"
     ema = copy.deepcopy(model).requires_grad_(False)
     optimizer = optim.Adam(model.parameters(), lr=args.lr, eps=args.adam_epsilon)
