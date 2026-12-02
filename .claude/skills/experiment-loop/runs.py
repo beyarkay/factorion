@@ -113,6 +113,12 @@ def _launch(a, gpu: str | None) -> None:
     cmd = a.cmd
     if a.cmd.split()[0] in ("sft", "rl") and ("--gpu-type" not in a.cmd or gpu):
         cmd = re.sub(r' --gpu-type "[^"]*"', "", a.cmd) + f' --gpu-type "{gpu or GPU}"'
+    twins = [e["run"] for e in _load()["runs"] if e["status"] == "running" and e["cmd"] == cmd]
+    if twins:
+        # SFT names its checkpoint artifact by config only, and an upload
+        # deletes the artifact's older versions: twins can delete each other's.
+        print(f"WARNING: {twins} run the same command; give this branch a distinct artifact name "
+              "(sft._artifact_name) or its checkpoint may be deleted by the other's upload")
     body = f"/ci {cmd}" + (f"\n\n{a.note}" if a.note else "")
     posted = _comment(a.pr, body)
     if not _eyes(posted["id"]):

@@ -50,6 +50,12 @@ records the run with its baseline, metric, kill rule and family in
 
 ## 3. While runs train
 
+An arm and its control usually share a command, but an SFT run names its
+checkpoint artifact by config alone, and each upload deletes the artifact's
+older versions. So twins launched together can delete each other's
+checkpoint (it happened). Give the arm's branch a distinct
+`sft._artifact_name`; `launch` warns when a running run has the same command.
+
 Run `uv run python $R check` at every poll. For each running run it prints
 the metric against the baseline at matched x, and it flags:
 
