@@ -151,6 +151,9 @@ class SftArgs(SharedArgs):
     noise_one_frac: float = 0.1
     """fraction of examples that are pure noise (level 1), where generation
     starts; the rest are uniform in [0, 1]"""
+    strip_belts: bool = True
+    """train on factories without their belts: the model places machines,
+    inserters and poles, a router lays the belts"""
     unroll: bool = True
     """also train on the model's own sampled prediction (SUNDAE's unrolled
     denoising), the input every generation step after the first sees"""

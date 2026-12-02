@@ -34,6 +34,7 @@ from torch.utils.data import DataLoader, IterableDataset
 from denoise import (
     _SINK_ENT_ID,
     _SOURCE_ENT_ID,
+    CH_PART,
     DenoiserUNet,
     N_TYPES,
     _luts,
@@ -56,6 +57,7 @@ from factorion import (
     count_unpowered,
     refresh_power,
     refresh_power_async,
+    str2ent,
 )
 
 from training_config import RlArgs, SftArgs, wsd_multiplier
@@ -225,6 +227,20 @@ def _iter_factories(size, base_seed, worker_id, num_workers, box_frac=0.0):
         yield torch.from_numpy(world_to_state(factory.world_CWH))
 
 
+_BELT_IDS = torch.tensor([str2ent(n).value for n in ("transport_belt", "underground_belt", "splitter")])
+
+
+def _without_belts(state: torch.Tensor) -> torch.Tensor:
+    """`state` with its belts, undergrounds and splitters removed: what is left
+    for a router to wire (`factorion_rs.py_route_belts`)."""
+    state = state.clone()
+    belt = torch.isin(state[Channel.ENTITIES.value].long(), _BELT_IDS)
+    for ch in (Channel.ENTITIES, Channel.DIRECTION, Channel.ITEMS, Channel.MISC):
+        state[ch.value][belt] = 0
+    state[CH_PART][belt] = 0
+    return state
+
+
 class FactoryStream(IterableDataset):
     """Generates training factories on the fly, sharded across DataLoader workers.
 
@@ -245,6 +261,8 @@ class FactoryStream(IterableDataset):
         worker_id = 0 if info is None else info.id
         num_workers = 1 if info is None else info.num_workers
         for state in _iter_factories(self.size, self.base_seed, worker_id, num_workers, self.box_frac):
+            if self.args.strip_belts:
+                state = _without_belts(state)
             states = state.long().expand(self.args.noise_repeats, -1, -1, -1)
             yield state, corrupt_states(states, self.args, self.prior).to(torch.uint8)
 
@@ -627,7 +645,8 @@ def train_sft(args: SftArgs):
         eval_every = 250_000 if args.num_samples <= 2_000_000 else 1_000_000
     next_eval = eval_every
     best_thput, uploaded, pending = -1.0, None, False
-    key = f"val/thput@{args.eval_best_of}"
+    # Without belts nothing the model builds delivers, so pick by accuracy.
+    key = "val/type_acc" if args.strip_belts else f"val/thput@{args.eval_best_of}"
     samples_seen = step = 0
     acc: dict[str, torch.Tensor] = {}
     n_acc = 0

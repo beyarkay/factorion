@@ -88,6 +88,16 @@ class TestDenoiseStep:
             refresh_power(powered)
             assert torch.equal(powered, noisy.long())
 
+    def test_stream_without_belts_keeps_everything_else(self):
+        from factorion import str2ent
+
+        args = SftArgs(strip_belts=True)
+        prior = noise_prior_from(torch.stack(list(itertools.islice(_iter_factories(15, 1, 0, 1), 8))))
+        belts = [str2ent(n).value for n in ("transport_belt", "underground_belt", "splitter")]
+        states = [s for s, _ in itertools.islice(iter(FactoryStream(15, 1, 0.0, args, prior)), 4)]
+        assert all(not torch.isin(s[Channel.ENTITIES.value].long(), torch.tensor(belts)).any() for s in states)
+        assert all((s[Channel.ENTITIES.value] != 0).sum() > 10 for s in states)
+
     def test_backpropagates_both_passes_as_one_averaged_loss(self):
         args = SftArgs()
         state = torch.stack(list(itertools.islice(_iter_factories(15, 1, 0, 1), 4))).long()
