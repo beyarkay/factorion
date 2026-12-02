@@ -24,6 +24,7 @@ mod entities;
 mod factory_gen;
 mod graph;
 mod power;
+mod prune;
 mod render;
 mod rng;
 #[cfg(test)]
@@ -125,6 +126,31 @@ fn py_place_poles(
     let arr = numpy::ndarray::Array3::from_shape_vec((w, h, c), data)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     Ok(Some(arr.into_pyarray(py).unbind()))
+}
+
+/// Each world of a `(B, W, H, C)` batch without the entities its throughput
+/// doesn't need (see [`prune::prune`]), its power channel refreshed.
+#[cfg(feature = "pyo3-bindings")]
+#[pyfunction]
+fn py_prune(py: Python<'_>, worlds: PyReadonlyArray4<i64>) -> Py<numpy::PyArray4<i64>> {
+    let worlds = worlds.as_array();
+    let (b, w, h, c) = worlds.dim();
+    let mut worlds: Vec<World> = worlds
+        .outer_iter()
+        .map(|view| World::new(view.iter().copied().collect(), w, h, c))
+        .collect();
+    py.allow_threads(|| {
+        worlds.par_iter_mut().for_each(|world| {
+            prune::prune(world);
+            PowerMap::of(world).write(world);
+        })
+    });
+    let data: Vec<i64> = worlds.into_iter().flat_map(|x| x.into_whc().0).collect();
+    numpy::ndarray::Array4::from_shape_fn((b, w, h, c), |(i, x, y, k)| {
+        data[((i * w + x) * h + y) * c + k]
+    })
+    .into_pyarray(py)
+    .unbind()
 }
 
 /// Python-facing shape of one sink's delivery: the sink's anchor tile, the
@@ -439,6 +465,7 @@ fn factorion_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_sink_deliveries, m)?)?;
     m.add_function(wrap_pyfunction!(py_power_map, m)?)?;
     m.add_function(wrap_pyfunction!(py_place_poles, m)?)?;
+    m.add_function(wrap_pyfunction!(py_prune, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_graph, m)?)?;
     m.add_function(wrap_pyfunction!(py_entity_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(py_unit_tiles, m)?)?;
