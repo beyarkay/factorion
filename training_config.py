@@ -114,6 +114,9 @@ class RlArgs(SharedArgs):
     temperature: float = 1.5
     """sampling temperature of the builds: hotter widens the best of a
     group without hurting the typical build (the eval keeps 1.0)"""
+    pack_frac: float = 0.35
+    """share of training tasks that are two to four lessons packed on one grid
+    (`sft.packed_factory`), built from their markers on the whole grid"""
     sft_coef: float = 0.3
     """weight of SFT's denoising loss on each iteration's lesson references
     (the best builds' loss weighs 1)"""

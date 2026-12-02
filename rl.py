@@ -17,7 +17,8 @@ Usage:
 import os
 import random
 import time
-from typing import Iterator
+from dataclasses import replace
+from typing import Iterator, Optional
 
 import numpy as np
 import torch
@@ -31,10 +32,13 @@ from sft import (
     assert_device_ok,
     build_eval_factories,
     build_lesson,
+    build_tight_factories,
     corrupt_states,
     cuda_env_info,
     denoise_step,
     generation_metrics,
+    opened,
+    packed_factory,
     resolve_checkpoint,
     upload_replacing,
 )
@@ -50,30 +54,35 @@ _CHUNK = 256
 def _signature(args: RlArgs) -> str:
     return (
         f"raft-s{args.size}-lr{args.lr:g}-g{args.groups}x{args.group_size}"
-        f"-t{args.temperature:g}-sft{args.sft_coef:g}"
+        f"-t{args.temperature:g}-sft{args.sft_coef:g}" + (f"-pack{args.pack_frac:g}" if args.pack_frac else "") +
         f"-from{os.path.basename(str(args.start_from)).removesuffix('.pt')}-seed{args.seed}"
     )
 
 
-def _factories(args: RlArgs) -> Iterator[tuple[LessonKind, Factory]]:
-    """Fresh training factories forever, kinds drawn uniformly."""
+def _factories(args: RlArgs) -> Iterator[tuple[Optional[LessonKind], Factory, Factory]]:
+    """Fresh training (kind, factory, task) forever, kinds drawn uniformly.
+    The task is what gets built: the factory itself, or for `pack_frac` of
+    them several lessons packed on one grid (`sft.packed_factory`, kind None)
+    built from their markers alone on the whole grid (`sft.opened`)."""
     rng = random.Random(args.seed)
     seed = _TRAIN_SEED_BASE + args.seed * 10_000_000
     while True:
         kind = rng.choice(TRAINING_KINDS)
         seed += 1
-        factory = build_lesson(kind, seed, args.size, args.box_frac)
-        if factory is not None:
-            yield kind, factory
+        if rng.random() < args.pack_frac:
+            if (packed := packed_factory(seed, args.size)) is not None:
+                yield None, packed, opened(packed)
+        elif (factory := build_lesson(kind, seed, args.size, args.box_frac)) is not None:
+            yield kind, factory, factory
 
 
 def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
-    """`group_size` builds of each (kind, factory) in `batch`, their
+    """`group_size` builds of each (kind, factory, task) in `batch`, their
     scores, and the training targets: each factory's best build (none when all
     its builds scored alike) and the lesson references."""
     device = next(model.parameters()).device
     G = args.group_size
-    cond = torch.as_tensor(np.stack([world_to_state(blank_entities(f)[0].numpy()) for _, f in batch]))
+    cond = torch.as_tensor(np.stack([world_to_state(blank_entities(f)[0].numpy()) for _, _, f in batch]))
     cond = cond.to(device).repeat_interleave(G, 0)
     model.eval()
     outs = [generate(model, c, gen.gen_steps, gen.gen_refine, args.temperature, generator) for c in cond.split(_CHUNK)]
@@ -83,10 +92,10 @@ def rollout(model, batch, args: RlArgs, gen: SftArgs, generator) -> dict:
     worlds = [
         legalize(cond_np[i], typ[i], rec[i], part[i], conf[i]) for i in range(len(cond))
     ]
-    scores = [score_world(w, batch[i // G][1].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
+    scores = [score_world(w, batch[i // G][2].max_throughput, args.entity_cost_scale) for i, w in enumerate(worlds)]
     reward = np.array([s["score"] for s in scores]).reshape(-1, G)
     best = [world_to_state(worlds[f * G + int(r.argmax())]) for f, r in enumerate(reward) if r.max() > r.min()]
-    refs = [world_to_state(f.world_CWH) for kind, f in batch if not LESSON_IS_TRIAL[kind]]
+    refs = [world_to_state(f.world_CWH) for kind, f, _ in batch if kind is None or not LESSON_IS_TRIAL[kind]]
     targets = {k: torch.as_tensor(np.stack(xs)).to(device) if xs else None for k, xs in (("best", best), ("refs", refs))}
     return {"scores": scores, **targets}
 
@@ -113,10 +122,10 @@ def rollout_metrics(batch, roll: dict, G: int) -> dict:
     """rollout/ stats, lessons and trials pooled apart as the eval pools them."""
     out: dict = {}
     pools: dict[str, dict[str, list[float]]] = {}
-    for f, (kind, _) in enumerate(batch):
+    for f, (kind, _, _) in enumerate(batch):
         group = roll["scores"][f * G : (f + 1) * G]
         thput = [s["thput"] for s in group]
-        for pool in ("trial_" if LESSON_IS_TRIAL[kind] else "", f"{kind.name}/"):
+        for pool in ("pack_",) if kind is None else ("trial_" if LESSON_IS_TRIAL[kind] else "", f"{kind.name}/"):
             p = pools.setdefault(pool, {})
             p.setdefault("thput", []).extend(thput)
             p.setdefault(f"thput@{G}", []).append(max(thput))
@@ -145,6 +154,8 @@ def train_rl(args: RlArgs):
     # base's own val/.
     gen = SftArgs(seed=args.seed, size=args.size, eval_best_of=args.eval_best_of, box_frac=args.box_frac)
     eval_factories = build_eval_factories(gen)
+    held_packs = build_tight_factories(replace(gen, wrap_frac=0.0, pack_frac=1.0)).get("pack", [])
+    pack_evals = [(s, k, opened(f)) for s, k, f in held_packs]
     G = args.group_size
     steps_per_iter = args.groups * G * gen.gen_steps
     num_iterations = max(1, args.total_timesteps // steps_per_iter)
@@ -197,6 +208,9 @@ def train_rl(args: RlArgs):
             t0 = time.time()
             # SFT's generation eval (`val/` there), keyed `eval/`.
             metrics |= {"eval/" + k.removeprefix("val/"): v for k, v in generation_metrics(model, eval_factories, gen, device).items()}
+            if pack_evals:
+                pack = generation_metrics(model, pack_evals, gen, device)
+                metrics |= {"eval/pack_open/" + k.removeprefix("val/"): v for k, v in pack.items() if "/" not in k.removeprefix("val/")}
             metrics["perf/eval_seconds"] = time.time() - t0
             tqdm.tqdm.write(
                 f"iter {it} step {global_step} | {key} {metrics[key]:.3f} "

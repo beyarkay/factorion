@@ -251,6 +251,18 @@ def _whc(world_CWH: torch.Tensor) -> np.ndarray:
     return np.ascontiguousarray(world_CWH.numpy().transpose(1, 2, 0)).astype(np.int64)
 
 
+def opened(factory: Factory) -> Factory:
+    """The factory's markers with the whole grid buildable, scored against the
+    reference's rate: nothing on the grid outlines where to build."""
+    ent = factory.world_CWH[Channel.ENTITIES.value]
+    markers = (ent == _SOURCE_ENT_ID) | (ent == _SINK_ENT_ID)
+    world = factory.world_CWH.clone()
+    world[:, ~markers] = 0
+    world[Channel.FOOTPRINT.value] = Footprint.AVAILABLE.value
+    refresh_power(world)
+    return replace(factory, world_CWH=world, total_entities=0, protected_positions=frozenset())
+
+
 def build_lesson(
     kind: LessonKind, seed: int, size: int, box_frac: float, wrap_frac: float = 0.0, pack_frac: float = 0.0
 ) -> Optional[Factory]:

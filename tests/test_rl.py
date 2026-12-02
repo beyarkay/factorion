@@ -27,7 +27,7 @@ def test_trains_toward_each_factorys_best_build(monkeypatch):
 
     monkeypatch.setattr(rl, "score_world", fake_score)
     model = DenoiserUNet(**TINY)
-    args = RlArgs(groups=2, group_size=3)
+    args = RlArgs(groups=2, group_size=3, pack_frac=0.0)
     stream = _factories(args)
     roll = rollout(model, [next(stream), next(stream)], args, SftArgs(gen_steps=2, gen_refine=1), None)
     assert roll["best"].shape[0] == 1
@@ -53,3 +53,17 @@ def test_rl_trains_a_denoiser_checkpoint(tmp_path):
     assert ": 2 iterations of 2 factories x 2 builds" in proc.stdout
     (saved,) = (tmp_path / "artifacts").glob("raft-*.pt")
     assert load_denoiser(saved).arch == model.arch
+
+
+def test_some_tasks_are_packed_grids_built_from_their_markers():
+    """`pack_frac` of the stream is several lessons on one grid whose task
+    keeps only their markers, with the whole grid buildable."""
+    from factorion import Channel, Footprint
+
+    stream = _factories(RlArgs(pack_frac=1.0))
+    kind, factory, task = next(stream)
+    assert kind is None
+    assert (factory.world_CWH[Channel.ENTITIES.value] != 0).sum() > (task.world_CWH[Channel.ENTITIES.value] != 0).sum()
+    assert (task.world_CWH[Channel.FOOTPRINT.value] == Footprint.AVAILABLE.value).all()
+    assert task.max_throughput == factory.max_throughput
+
