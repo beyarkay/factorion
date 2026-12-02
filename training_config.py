@@ -148,7 +148,7 @@ class RlArgs(SharedArgs):
     repair_power: bool = True
     """power every build's unpowered machines (`denoise.repower`) before it is
     scored, so a best build teaches where its poles go"""
-    route_belts: bool = True
+    route_belts: bool = False
     """re-lay the belts of builds of groups that fall short
     (`factorion_rs.py_route_belts_batch`), keeping each routed build that
     scores higher: the model places machines it can't wire"""
