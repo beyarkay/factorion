@@ -149,6 +149,13 @@ Why: one day of runs stacked on a shared harness branch left every PR carrying
 every other PR's commits. None could be merged, and no result could be
 attributed to one change.
 
-`runs.py audit` lists every violation, `check` prints them as PR HYGIENE lines
+**Launch pads.** When a run needs a combination, such as a PR under test plus a
+setting from another PR (a grid size, say), open a launch pad: a PR whose
+body starts with `Launch pad: <PRs> — not for merging`. Its branch only
+combines open PRs' commits, cherry-picked onto main. Arm and control pads
+differ by exactly the change under test. Close the pads when the runs end.
+
+`runs.py audit` lists every violation (including a launch pad holding a
+commit no open PR holds), `check` prints them as PR HYGIENE lines
 at every poll, and `launch` refuses a PR that fails it. Fix a violation before
 anything else.

@@ -90,6 +90,8 @@ def _audit(only: int | None = None) -> list[str]:
     first = min((e["pr"] for e in _load()["runs"]), default=0)
     prs = [p for p in _gh(f"repos/{REPO}/pulls?state=open&per_page=100")
            if p["head"]["ref"].startswith("claude/") and p["number"] >= first]
+    pads = [p for p in prs if (p["body"] or "").lstrip().startswith("Launch pad")]
+    prs = [p for p in prs if p not in pads]
     subprocess.run(["git", "fetch", "-q", "origin", "main", *[p["head"]["ref"] for p in prs]], check=True)
 
     def commits(rng: str) -> set[str]:
@@ -97,22 +99,39 @@ def _audit(only: int | None = None) -> list[str]:
 
     by_ref = {p["head"]["ref"]: p for p in prs}
     own = {p["number"]: commits(f"origin/main..origin/{p['head']['ref']}") for p in prs}
+    deps = {}
+    for p in prs:
+        dep = re.match(r"\s*Depends on #(\d+)", p["body"] or "")
+        deps[p["number"]] = int(dep[1]) if dep else None
+    # A PR's own change: its commits beyond the PR it depends on (whose branch
+    # already holds that PR's own dependencies).
+    unique = {n: c - own.get(deps[n], set()) for n, c in own.items()}
     problems = []
     for p in prs:
         n, base = p["number"], p["base"]["ref"]
-        dep = re.match(r"\s*Depends on #(\d+)", p["body"] or "")
-        dep_n = int(dep[1]) if dep else None
-        if base != "main" and (dep_n is None or by_ref.get(base, {}).get("number") != dep_n):
+        if base != "main" and (deps[n] is None or by_ref.get(base, {}).get("number") != deps[n]):
             problems.append(f"#{n}: based on {base}, not main, without a 'Depends on #N' first line naming that PR")
-        allowed = own.get(dep_n, set()) if dep_n else set()
-        for m, theirs in own.items():
-            shared = (own[n] & theirs) - allowed
-            if m != n and m != dep_n and shared:
+        for m in own:
+            shared = unique[n] & unique[m]
+            if m != n and shared:
                 problems.append(f"#{n}: carries {len(shared)} commits of #{m} (bundled)")
         merges = subprocess.run(["git", "rev-list", "--merges", f"origin/main..origin/{p['head']['ref']}"],
                                 capture_output=True, text=True).stdout.split()
         if merges:
             problems.append(f"#{n}: {len(merges)} merge commits (rebase onto main instead)")
+    # A launch pad only combines PRs under test with the settings a run
+    # needs: every commit on it must already belong to an open PR.
+    def patch_ids(cs: set[str]) -> set[str]:
+        # Cherry-picks change a commit's id but not its patch.
+        return {subprocess.run(["git", "patch-id", "--stable"], input=subprocess.run(["git", "show", c], capture_output=True, text=True).stdout,
+                               capture_output=True, text=True).stdout.split(" ")[0] for c in cs}
+
+    covered = patch_ids(set().union(*own.values()) if own else set())
+    for p in pads:
+        pad = commits(f"origin/main..origin/{p['head']['ref']}")
+        extra = {c for c in pad if not patch_ids({c}) <= covered}
+        if extra:
+            problems.append(f"#{p['number']}: launch pad holds {len(extra)} commits of its own; put changes in their own PR")
     return [x for x in problems if only is None or x.startswith(f"#{only}:")]
 
 
