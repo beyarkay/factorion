@@ -348,7 +348,7 @@ class TestArtifactNameHelpers:
             width=48,
             levels=3,
         )
-        assert _artifact_name(args) == "dn-s16-n200k-bs1024-lr3e-4-w48x3b2a4"
+        assert _artifact_name(args) == "dn-s16-n200k-bs1024-lr3e-4-w48x3b2a4-itembelts"
 
     def test_artifact_name_stable_across_runs(self):
         """Two SftArgs with the same hyperparams must produce the same

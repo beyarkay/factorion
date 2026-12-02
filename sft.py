@@ -104,6 +104,7 @@ def _artifact_name(args: "SftArgs") -> str:
         f"-bs{args.batch_size}"
         f"-lr{_humanize_lr(args.lr)}"
         f"-w{args.width}x{args.levels}b{args.blocks}a{args.attn_layers}"
+        "-itembelts"
     )
 
 
