@@ -68,7 +68,8 @@ def _parse_kill(rule: str) -> tuple[float, float]:
 
 
 def _comment(pr: int, body: str) -> dict:
-    return _gh(f"repos/{REPO}/issues/{pr}/comments", "-f", f"body={body}{FOOTER}")
+    footer = "" if FOOTER.strip() in body else FOOTER
+    return _gh(f"repos/{REPO}/issues/{pr}/comments", "-f", f"body={body}{footer}")
 
 
 def _eyes(comment_id: int, wait: int = 60) -> bool:
@@ -267,10 +268,9 @@ def table(a) -> None:
         print(f"\nWARNING: not final yet, re-read before posting: {', '.join(fresh)}", file=sys.stderr)
 
 
-def lint(a) -> None:
-    """List every number in a comment's prose that its pasted code blocks and
+def _untraced(text: str) -> list[tuple[str, str]]:
+    """Every number in a comment's prose that its pasted code blocks and
     tables don't contain: each one is a reading of the data to check by hand."""
-    text = Path(a.file).read_text()
     pasted, prose = [], []
     for i, part in enumerate(text.split("```")):
         (pasted if i % 2 else prose).append(part)
@@ -287,11 +287,47 @@ def lint(a) -> None:
             for n in re.findall(r"\d+\.\d+|\d+%", line):
                 if n not in numbers:
                     flagged.append((n, line.strip()[:140]))
+    return flagged
+
+
+def lint(a) -> None:
+    flagged = _untraced(Path(a.file).read_text())
     for n, line in flagged:
         print(f"{n:>8}  {line}")
     print(f"{len(flagged)} numbers in the prose are not in a pasted block: trace each before posting")
     # Non-zero when anything is flagged, so `lint && post` can't post untraced numbers.
     sys.exit(1 if flagged else 0)
+
+
+def post(a) -> None:
+    """Post a comment file on a PR, refusing while lint flags numbers the
+    author hasn't declared traced."""
+    body = Path(a.file).read_text()
+    flagged = _untraced(body)
+    if flagged and not a.traced:
+        for n, line in flagged:
+            print(f"{n:>8}  {line}")
+        sys.exit(f"refusing: {len(flagged)} untraced numbers; trace each, then rerun with --traced")
+    print(_comment(a.pr, body)["html_url"])
+
+
+def wait(a) -> None:
+    """Block until a running run finishes, hits its kill rule or looks stuck,
+    then print that check. Replaces hand-written polling loops, which missed
+    events twice (waiting for two finishes in one poll; a detached loop)."""
+    import contextlib
+    import io
+
+    while True:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            check(a)
+        text = out.getvalue()
+        running = [e for e in _load()["runs"] if e["status"] == "running"]
+        if any(k in text for k in ("KILL RULE", "STUCK", "-> finished", "-> crashed", "-> failed", "-> killed")) or not running:
+            print(text)
+            return
+        time.sleep(a.every)
 
 
 def close(a) -> None:
@@ -346,6 +382,14 @@ def main() -> None:
     lt = sub.add_parser("lint", help="numbers in a comment's prose that its pasted blocks don't contain")
     lt.add_argument("file")
     lt.set_defaults(fn=lint)
+    pp = sub.add_parser("post", help="post a comment file on a PR, refusing untraced numbers")
+    pp.add_argument("pr", type=int)
+    pp.add_argument("file")
+    pp.add_argument("--traced", action="store_true", help="every number lint flags was traced by hand")
+    pp.set_defaults(fn=post)
+    wp = sub.add_parser("wait", help="block until a running run finishes, hits its kill rule, or looks stuck")
+    wp.add_argument("--every", type=int, default=300, help="seconds between checks")
+    wp.set_defaults(fn=wait)
     sp = sub.add_parser("selfcheck")
     sp.add_argument("--done", action="store_true")
     sp.set_defaults(fn=selfcheck)

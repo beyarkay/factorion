@@ -109,3 +109,27 @@ bash .claude/skills/experiment-loop/wt.sh <worktree> python -m pytest tests/test
 ```
 
 Put that line in every sub-agent brief that runs code in its own worktree.
+
+## Staying on the rules in a long session
+
+Rules read once at the start get forgotten. Every slip below was already a
+written rule when it happened.
+
+- **Install the reminder hook.** `remind.py` injects `DIGEST.md` into the
+  transcript every 30 minutes or 60 tool calls. Enable it in
+  `.claude/settings.local.json` (PostToolUse, matcher `*`, command
+  `python3 "$CLAUDE_PROJECT_DIR/.claude/skills/experiment-loop/remind.py"`).
+  Keep `DIGEST.md` to the rules that were actually broken.
+- **Wait with `runs.py wait`** (in the background). It returns at the first
+  finish, kill-rule hit or stuck launch. Hand-written polling loops missed
+  events twice: one waited for two finishes in a single poll, and one was
+  detached so it could never notify.
+- **Post with `runs.py post PR file`.** It refuses while lint flags numbers
+  you haven't marked `--traced`. Linting and posting in one shell command
+  once posted an imprecise number.
+- **Report in plain words.** Define every term the first time you use it in
+  a message to the user. Internal labels such as "open packed grids" meant
+  nothing to them.
+- **Keep merge PRs and launch pads apart.** A PR meant for merging branches
+  from main with only its change. Run launches go on separate branches, so
+  a result never turns a mergeable PR into an experiment log.
