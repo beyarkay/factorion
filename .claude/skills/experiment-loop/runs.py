@@ -97,17 +97,21 @@ def _audit(only: int | None = None) -> list[str]:
 
     by_ref = {p["head"]["ref"]: p for p in prs}
     own = {p["number"]: commits(f"origin/main..origin/{p['head']['ref']}") for p in prs}
+    deps = {}
+    for p in prs:
+        dep = re.match(r"\s*Depends on #(\d+)", p["body"] or "")
+        deps[p["number"]] = int(dep[1]) if dep else None
+    # A PR's own change: its commits beyond the PR it depends on (whose branch
+    # already holds that PR's own dependencies).
+    unique = {n: c - own.get(deps[n], set()) for n, c in own.items()}
     problems = []
     for p in prs:
         n, base = p["number"], p["base"]["ref"]
-        dep = re.match(r"\s*Depends on #(\d+)", p["body"] or "")
-        dep_n = int(dep[1]) if dep else None
-        if base != "main" and (dep_n is None or by_ref.get(base, {}).get("number") != dep_n):
+        if base != "main" and (deps[n] is None or by_ref.get(base, {}).get("number") != deps[n]):
             problems.append(f"#{n}: based on {base}, not main, without a 'Depends on #N' first line naming that PR")
-        allowed = own.get(dep_n, set()) if dep_n else set()
-        for m, theirs in own.items():
-            shared = (own[n] & theirs) - allowed
-            if m != n and m != dep_n and shared:
+        for m in own:
+            shared = unique[n] & unique[m]
+            if m != n and shared:
                 problems.append(f"#{n}: carries {len(shared)} commits of #{m} (bundled)")
         merges = subprocess.run(["git", "rev-list", "--merges", f"origin/main..origin/{p['head']['ref']}"],
                                 capture_output=True, text=True).stdout.split()
