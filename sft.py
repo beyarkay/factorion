@@ -23,6 +23,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
+import factorion_rs
 import numpy as np
 import torch
 import torch.nn as nn
@@ -176,15 +177,99 @@ def boxed_factory(kind: LessonKind, seed: int, size: int) -> Optional[Factory]:
     return replace(factory, world_CWH=world, protected_positions=protected)
 
 
-def build_lesson(kind: LessonKind, seed: int, size: int, box_frac: float) -> Optional[Factory]:
-    """A `kind` lesson on a size × size grid, augmented `box_frac` of the time
-    (by seed) into a boxed one (`boxed_factory`). None when it doesn't build."""
+def wrapped(factory: Factory, seed: int, prune: bool = True) -> Factory:
+    """`factory` buildable only on its own tiles plus a random share (up to
+    30%) of the tiles touching them: a region it all but fills. `prune` first
+    strips it to the entities its throughput needs (`factorion_rs.py_prune`)."""
+    g = torch.Generator().manual_seed(seed)
+    world = factory.world_CWH.clone()
+    if prune:
+        lean = factorion_rs.py_prune(_whc(world)[None])[0].transpose(2, 0, 1)
+        world = torch.from_numpy(np.ascontiguousarray(lean)).to(world.dtype)
+    occupied = world[Channel.ENTITIES.value] != 0
+    ring = nn.functional.max_pool2d(occupied.float()[None, None], 3, stride=1, padding=1)[0, 0].bool() & ~occupied
+    spare = torch.rand(ring.shape, generator=g) < torch.rand((), generator=g) * 0.3
+    world[Channel.FOOTPRINT.value][~(occupied | (ring & spare))] = Footprint.UNAVAILABLE.value
+    refresh_power(world)
+    return replace(factory, world_CWH=world)
+
+
+def packed_factory(seed: int, size: int) -> Optional[Factory]:
+    """Two to four wrapped lessons of random kinds, each built on its own
+    8..10 square, laid wherever they fit on one grid without sharing a tile:
+    several factories with their own sources and sinks working side by side.
+    None when fewer than two fit, a machine loses its power, or the factories
+    change each other's deliveries."""
+    rng = random.Random(f"pack{seed}")
+    kinds = [k for k in TRAINING_KINDS if not LESSON_IS_TRIAL[k]]
+    world: Optional[torch.Tensor] = None
+    claimed = torch.zeros((size, size), dtype=torch.bool)
+    alone, total, protected, parts = [], 0, set(), rng.choice((2, 2, 3, 4))
+    for i in range(3 * parts):
+        if len(alone) == parts:
+            break
+        part = build_factory(size=rng.randint(8, 10), kind=rng.choice(kinds), seed=seed + 7919 * i)
+        if part is None:
+            continue
+        # Unpruned: pruning every part starves the GPU of factories.
+        part = wrapped(part, seed + i, prune=False)
+        w = part.world_CWH
+        mine = (w[Channel.ENTITIES.value] != 0) | (w[Channel.FOOTPRINT.value] != Footprint.UNAVAILABLE.value)
+        xs, ys = torch.nonzero(mine, as_tuple=True)
+        x0, y0, bw, bh = int(xs.min()), int(ys.min()), int(xs.max() - xs.min()) + 1, int(ys.max() - ys.min()) + 1
+        mine, w = mine[x0 : x0 + bw, y0 : y0 + bh], w[:, x0 : x0 + bw, y0 : y0 + bh]
+        if bw > size or bh > size:
+            continue
+        windows = np.lib.stride_tricks.sliding_window_view(claimed.numpy(), (bw, bh))
+        spots = np.argwhere(~(windows & mine.numpy()).any(axis=(2, 3))).tolist()
+        if not spots:
+            continue
+        ox, oy = rng.choice(spots)
+        if world is None:
+            world = torch.zeros((w.shape[0], size, size), dtype=w.dtype)
+            world[Channel.FOOTPRINT.value] = Footprint.UNAVAILABLE.value
+        world[:, ox : ox + bw, oy : oy + bh] = torch.where(mine, w, world[:, ox : ox + bw, oy : oy + bh])
+        claimed[ox : ox + bw, oy : oy + bh] |= mine
+        alone.append(sorted(d[3] for d in factorion_rs.py_sink_deliveries(_whc(part.world_CWH))))
+        total += part.total_entities
+        protected |= {(x - x0 + ox, y - y0 + oy) for x, y in part.protected_positions}
+    if world is None or len(alone) < 2:
+        return None
+    refresh_power(world)
+    together = sorted(d[3] for d in factorion_rs.py_sink_deliveries(_whc(world)))
+    if count_unpowered(world) or not np.allclose(together, sorted(sum(alone, [])), rtol=1e-6):
+        return None
+    return Factory(
+        world_CWH=world,
+        total_entities=total,
+        max_throughput=factorion_rs.simulate_throughput(_whc(world))[0],
+        protected_positions=frozenset(protected),
+    )
+
+
+def _whc(world_CWH: torch.Tensor) -> np.ndarray:
+    return np.ascontiguousarray(world_CWH.numpy().transpose(1, 2, 0)).astype(np.int64)
+
+
+def build_lesson(
+    kind: LessonKind, seed: int, size: int, box_frac: float, wrap_frac: float = 0.0, pack_frac: float = 0.0
+) -> Optional[Factory]:
+    """A `kind` lesson on a size × size grid. By seed: `pack_frac` of the time
+    several lessons of any kind instead (`packed_factory`), `wrap_frac` of the
+    time a boxed one made tight (`wrapped`), and `box_frac` of the rest a
+    boxed one (`boxed_factory`). None when it doesn't build."""
+    room = random.Random(f"room{seed}").random()
+    if room < pack_frac:
+        return packed_factory(seed, size)
+    if room < pack_frac + wrap_frac:
+        boxed = boxed_factory(kind, seed, size)
+        return boxed and wrapped(boxed, seed)
     if random.Random(f"box{seed}").random() < box_frac:
         return boxed_factory(kind, seed, size)
     return build_factory(size=size, kind=kind, seed=seed)
 
 
-def _iter_factories(size, base_seed, worker_id, num_workers, box_frac=0.0):
+def _iter_factories(size, base_seed, worker_id, num_workers, box_frac=0.0, wrap_frac=0.0, pack_frac=0.0):
     """Yield the uint8 state of fresh lesson factories (`build_lesson`) forever.
 
     Worker `w` of `num_workers` walks seeds ≡ base_seed+w (mod num_workers), so
@@ -205,7 +290,7 @@ def _iter_factories(size, base_seed, worker_id, num_workers, box_frac=0.0):
     while True:
         kind = rng.choice(available)
         seed += num_workers
-        factory = build_lesson(kind, seed, size, box_frac)
+        factory = build_lesson(kind, seed, size, box_frac, wrap_frac, pack_frac)
         if factory is None:
             consecutive_fails[kind.name] += 1
             if consecutive_fails[kind.name] >= _MAX_BUILD_FAILURES_PER_KIND:
@@ -244,7 +329,9 @@ class FactoryStream(IterableDataset):
         info = torch.utils.data.get_worker_info()
         worker_id = 0 if info is None else info.id
         num_workers = 1 if info is None else info.num_workers
-        for state in _iter_factories(self.size, self.base_seed, worker_id, num_workers, self.box_frac):
+        for state in _iter_factories(
+            self.size, self.base_seed, worker_id, num_workers, self.box_frac, self.args.wrap_frac, self.args.pack_frac
+        ):
             states = state.long().expand(self.args.noise_repeats, -1, -1, -1)
             yield state, corrupt_states(states, self.args, self.prior).to(torch.uint8)
 
@@ -521,6 +608,24 @@ def build_eval_factories(args) -> list[tuple[int, LessonKind, Factory]]:
     return out
 
 
+def build_tight_factories(args: SftArgs) -> dict[str, list[tuple[int, LessonKind, Factory]]]:
+    """Up to `2 * eval_seeds_per_kind` held-out factories of each tight
+    augmentation training uses (`"wrap"`, `"pack"`) that builds at this size,
+    from seeds below the held-out set's."""
+    kinds = [k for k in TRAINING_KINDS if not LESSON_IS_TRIAL[k]]
+    n = 2 * args.eval_seeds_per_kind
+    out = {}
+    for name in ("wrap", "pack"):
+        if not getattr(args, f"{name}_frac"):
+            continue
+        base = 8_000_000 + args.seed
+        seeds = ((s, kinds[s % len(kinds)]) for s in range(base, base + 20 * n))
+        built = ((s, k, build_lesson(k, s, args.size, 0.0, float(name == "wrap"), float(name == "pack"))) for s, k in seeds)
+        if held_out := list(itertools.islice((b for b in built if b[2] is not None), n)):
+            out[name] = held_out
+    return out
+
+
 def _upload_checkpoint(run, args, best_thput, files, previous):
     """Upload the run's best checkpoint via `_upload_replacing`."""
     return upload_replacing(
@@ -557,6 +662,7 @@ def train_sft(args: SftArgs):
 
     train_seed = _TRAIN_SEED_BASE + args.seed * 100_000_000
     factories = build_eval_factories(args)
+    tight = build_tight_factories(args)
     val_states = torch.stack(
         [torch.from_numpy(world_to_state(f.world_CWH)) for _, k, f in factories if not LESSON_IS_TRIAL[k]]
     )
@@ -573,7 +679,8 @@ def train_sft(args: SftArgs):
             attn_heads=args.attn_heads,
             dropout=args.dropout,
         )
-        prior_states = list(itertools.islice(_iter_factories(args.size, train_seed, 0, 1, args.box_frac), 256))
+        stream = _iter_factories(args.size, train_seed, 0, 1, args.box_frac, args.wrap_frac, args.pack_frac)
+        prior_states = list(itertools.islice(stream, 256))
         model.noise_prior.copy_(noise_prior_from(torch.stack(prior_states)))
     print(f"Denoiser has {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M params")
     # NHWC is cuDNN's native layout; NCHW convs pay a transpose each way.
@@ -669,6 +776,9 @@ def train_sft(args: SftArgs):
         metrics |= val_denoise_metrics(ema, val_states, args, device)
         t_gen = time.time()
         metrics |= generation_metrics(ema, factories, args, device)
+        for name, held_out in tight.items():
+            scores = generation_metrics(ema, held_out, args, device)
+            metrics |= {f"val/{name}/{k}": scores[f"val/{k}"] for k in (f"thput@{args.eval_best_of}", f"active@{args.eval_best_of}")}
         metrics |= {
             "train/samples_seen": samples_seen,
             "train/global_step": step,

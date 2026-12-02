@@ -16,8 +16,8 @@ os.environ["WANDB_DISABLED"] = "true"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from helpers import TINY, rs_throughput
-from denoise import DenoiserUNet, free_mask, load_denoiser, state_to_tokens, tokens_to_state
-from factorion import Channel, LessonKind, refresh_power
+from denoise import DenoiserUNet, built_tiles, free_mask, free_tiles, load_denoiser, state_to_tokens, tokens_to_state
+from factorion import Channel, LessonKind, refresh_power, str2ent
 from sft import (
     FactoryStream,
     SftArgs,
@@ -32,7 +32,9 @@ from sft import (
     denoise_step,
     noise_levels,
     noise_prior_from,
+    packed_factory,
     train_sft,
+    wrapped,
 )
 
 # Generation eval shrunk to a couple of short chains per factory.
@@ -64,10 +66,30 @@ class TestBoxedFactory:
                 shapes.add(w == h)
         assert shapes == {True, False} and holes > 0
 
+    def test_wrapped_lesson_all_but_fills_its_region_at_full_throughput(self):
+        boxed = [f for seed in range(6) if (f := boxed_factory(LessonKind.OPPOSITE_SIDES_1IN, seed, 18)) is not None]
+        assert boxed
+        for seed, f in enumerate(boxed):
+            tight = wrapped(f, seed)
+            assert abs(rs_throughput(tight.world_CWH.permute(1, 2, 0))[0] - f.max_throughput) < 1e-6
+            assert built_tiles(tight.world_CWH) >= 0.75 * free_tiles(tight.world_CWH)
+
+    def test_packed_factories_share_a_grid_and_each_still_delivers(self):
+        packed = [f for seed in range(8) if (f := packed_factory(seed, 18)) is not None]
+        assert len(packed) >= 4
+        for f in packed:
+            assert (f.world_CWH[Channel.ENTITIES.value] == str2ent("sink").value).sum() >= 2
+            assert rs_throughput(f.world_CWH.permute(1, 2, 0))[0] == f.max_throughput > 0
+            assert built_tiles(f.world_CWH) >= 0.6 * free_tiles(f.world_CWH)
+
     def test_eval_set_is_augmented_like_training(self):
         footprints = [f.world_CWH[Channel.FOOTPRINT.value] for _, _, f in build_eval_factories(SftArgs(size=15, eval_seeds_per_kind=2))]
         boxed = [bool((fp == 0).any()) for fp in footprints]
         assert any(boxed) and not all(boxed)
+
+    def test_stream_yields_packed_factories(self):
+        states = itertools.islice(_iter_factories(18, 1, 0, 1, pack_frac=1.0), 4)
+        assert all((s[Channel.ENTITIES.value] == str2ent("sink").value).sum() >= 2 for s in states)
 
     def test_stream_yields_boxed_factories(self):
         states = itertools.islice(_iter_factories(32, 1, 0, 1, box_frac=1.0), 4)
