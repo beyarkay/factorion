@@ -5,7 +5,8 @@ EXPERIMENT-LOOP DIGEST (injected every 30 min / 60 tool calls; re-read guidance.
 - Post with `runs.py post PR file`, never `gh api` + a separate lint. Table numbers come from `runs.py table`.
 - Report in plain words: define every term the first time. No internal labels for the user.
 - Timestamps in logs come from `date`, never guessed.
-- A PR meant for merging branches from main with only its change. Launch pads for runs are separate PRs.
+- ONE CHANGE PER PR, branched from main (or `Depends on #N` + that PR's branch as base). `runs.py audit` must be clean;
+  `check` prints PR HYGIENE violations, `launch` refuses them. Never merge harness/experiment branches into a PR.
 - Relabelling or rewriting the model's own outputs (RL targets): check it on partial/failed builds first.
 - When a cheaper or more direct implementation is known, build that one first.
 - Project scope (guidance.md): judge the network alone; no inference tricks or crutches.

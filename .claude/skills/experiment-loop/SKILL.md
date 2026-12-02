@@ -133,3 +133,22 @@ written rule when it happened.
 - **Keep merge PRs and launch pads apart.** A PR meant for merging branches
   from main with only its change. Run launches go on separate branches, so
   a result never turns a mergeable PR into an experiment log.
+
+## One change per PR (hard rule)
+
+A PR holds exactly one change, branched from main. If it truly needs another
+open PR, branch it from that PR's branch, set that branch as its base, and
+make its first body line `Depends on #N`. Nothing else is allowed:
+
+- no merging a harness or experiment branch into a PR;
+- no stacking a PR on another one without declaring it;
+- no adding a second change to a PR because a run needs both. Give the run a
+  launch branch of its own, and keep the changes in their own PRs.
+
+Why: one day of runs stacked on a shared harness branch left every PR carrying
+every other PR's commits. None could be merged, and no result could be
+attributed to one change.
+
+`runs.py audit` lists every violation, `check` prints them as PR HYGIENE lines
+at every poll, and `launch` refuses a PR that fails it. Fix a violation before
+anything else.

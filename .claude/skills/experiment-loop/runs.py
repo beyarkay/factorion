@@ -81,7 +81,50 @@ def _eyes(comment_id: int, wait: int = 60) -> bool:
     return False
 
 
+def _audit(only: int | None = None) -> list[str]:
+    """Problems with the open claude/ PRs: each must hold one change on main,
+    or on the one PR its first body line declares ("Depends on #N"), and must
+    not carry another open PR's commits. Bundled and stacked PRs could neither
+    be merged nor be read as experiments."""
+    # PRs older than the registry's first are other sessions' to tidy.
+    first = min((e["pr"] for e in _load()["runs"]), default=0)
+    prs = [p for p in _gh(f"repos/{REPO}/pulls?state=open&per_page=100")
+           if p["head"]["ref"].startswith("claude/") and p["number"] >= first]
+    subprocess.run(["git", "fetch", "-q", "origin", "main", *[p["head"]["ref"] for p in prs]], check=True)
+
+    def commits(rng: str) -> set[str]:
+        return set(subprocess.run(["git", "rev-list", rng], capture_output=True, text=True).stdout.split())
+
+    by_ref = {p["head"]["ref"]: p for p in prs}
+    own = {p["number"]: commits(f"origin/main..origin/{p['head']['ref']}") for p in prs}
+    problems = []
+    for p in prs:
+        n, base = p["number"], p["base"]["ref"]
+        dep = re.match(r"\s*Depends on #(\d+)", p["body"] or "")
+        dep_n = int(dep[1]) if dep else None
+        if base != "main" and (dep_n is None or by_ref.get(base, {}).get("number") != dep_n):
+            problems.append(f"#{n}: based on {base}, not main, without a 'Depends on #N' first line naming that PR")
+        allowed = own.get(dep_n, set()) if dep_n else set()
+        for m, theirs in own.items():
+            shared = (own[n] & theirs) - allowed
+            if m != n and m != dep_n and shared:
+                problems.append(f"#{n}: carries {len(shared)} commits of #{m} (bundled)")
+        merges = subprocess.run(["git", "rev-list", "--merges", f"origin/main..origin/{p['head']['ref']}"],
+                                capture_output=True, text=True).stdout.split()
+        if merges:
+            problems.append(f"#{n}: {len(merges)} merge commits (rebase onto main instead)")
+    return [x for x in problems if only is None or x.startswith(f"#{only}:")]
+
+
+def audit(_a) -> None:
+    problems = _audit()
+    print("\n".join(problems) or "all open claude/ PRs are single changes on main or a declared dependency")
+    sys.exit(1 if problems else 0)
+
+
 def launch(a) -> None:
+    if problems := _audit(a.pr):
+        raise SystemExit("refusing: this PR is not a single change:\n" + "\n".join(problems))
     for gpu in [None, *FALLBACK_GPUS]:
         try:
             return _launch(a, gpu)
@@ -232,6 +275,8 @@ def check(_a) -> None:
             print(f"FAMILY WARNING: '{fam}' has {len(runs)} runs without a win ({', '.join(runs)}). "
                   "Another run must test a different hypothesis, not a variant.")
     _save(reg)
+    for problem in _audit():
+        print(f"PR HYGIENE: {problem}")
     last = reg.get("self_check")
     age = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() / 60 if last else None
     if age is None or age > 60:
@@ -390,6 +435,7 @@ def main() -> None:
     wp = sub.add_parser("wait", help="block until a running run finishes, hits its kill rule, or looks stuck")
     wp.add_argument("--every", type=int, default=300, help="seconds between checks")
     wp.set_defaults(fn=wait)
+    sub.add_parser("audit", help="open claude/ PRs that bundle changes or stack on other PRs").set_defaults(fn=audit)
     sp = sub.add_parser("selfcheck")
     sp.add_argument("--done", action="store_true")
     sp.set_defaults(fn=selfcheck)
