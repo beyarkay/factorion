@@ -55,7 +55,7 @@ use render::render as render_world;
 #[cfg(feature = "pyo3-bindings")]
 use std::collections::HashMap;
 #[cfg(feature = "pyo3-bindings")]
-use throughput::{calc_throughput, factory_score};
+use throughput::{calc_flows, calc_throughput, factory_score};
 #[cfg(feature = "pyo3-bindings")]
 use types::{all_items, all_recipes, Direction, Item, Recipe};
 #[cfg(feature = "pyo3-bindings")]
@@ -187,6 +187,40 @@ fn py_sink_deliveries(world: PyReadonlyArray3<i64>) -> PyResult<Vec<PySinkDelive
             )
         })
         .collect())
+}
+
+/// The item flowing over each belt, underground or splitter of a `(W, H, C)`
+/// world in the largest amount, summed over its lanes (both tiles of a
+/// splitter, which is one entity), on each of its tiles; 0 elsewhere and
+/// where nothing flows. A `(W, H)` array of item ids.
+#[cfg(feature = "pyo3-bindings")]
+#[pyfunction]
+fn py_tile_items(py: Python<'_>, world: PyReadonlyArray3<i64>) -> Py<numpy::PyArray2<i64>> {
+    let world = World::from_numpy(&world);
+    let graph = build_graph(&world);
+    let (_, _, flows) = calc_flows(&graph);
+    let belts =
+        || (graph.nodes.iter().zip(&flows)).filter(|(node, _)| node.entity_kind.is_lane_aware());
+    let mut units: HashMap<(usize, usize), HashMap<Item, f64>> = HashMap::new();
+    for (node, flow) in belts() {
+        let unit = units.entry(node.anchor).or_default();
+        for (&item, &rate) in flow {
+            *unit.entry(item).or_insert(0.0) += rate;
+        }
+    }
+    // Ties go to the lower item id, so the label doesn't depend on hash order.
+    let top = |unit: &HashMap<Item, f64>| {
+        unit.iter()
+            .filter(|&(_, &rate)| rate > 0.0)
+            .map(|(&item, &rate)| (rate, -(item as i64)))
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map_or(0, |(_, neg_id)| -neg_id)
+    };
+    let mut out = numpy::ndarray::Array2::<i64>::zeros((world.width(), world.height()));
+    for (node, _) in belts() {
+        out[[node.id.x, node.id.y]] = top(&units[&node.anchor]);
+    }
+    out.into_pyarray(py).unbind()
 }
 
 /// Python-facing shape of a built factory graph: the node labels and the
@@ -463,6 +497,7 @@ fn py_lesson_is_trial(py: Python<'_>) -> PyResult<Py<PyDict>> {
 fn factorion_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(simulate_throughput, m)?)?;
     m.add_function(wrap_pyfunction!(py_sink_deliveries, m)?)?;
+    m.add_function(wrap_pyfunction!(py_tile_items, m)?)?;
     m.add_function(wrap_pyfunction!(py_power_map, m)?)?;
     m.add_function(wrap_pyfunction!(py_place_poles, m)?)?;
     m.add_function(wrap_pyfunction!(py_prune, m)?)?;

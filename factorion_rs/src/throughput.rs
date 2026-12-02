@@ -78,6 +78,12 @@ pub fn factory_score(deliveries: &[SinkDelivery]) -> f64 {
 /// Returns `(deliveries, num_unreachable)`, one [`SinkDelivery`] per sink:
 /// the item it was configured to accept and how much of that item reached
 /// it. Collapse to a scalar score with [`factory_score`].
+pub fn calc_throughput(graph: &FactoryGraph) -> (Vec<SinkDelivery>, usize) {
+    let (deliveries, unreachable, _) = calc_flows(graph);
+    (deliveries, unreachable)
+}
+
+/// [`calc_throughput`] plus each node's settled output, items/s by item.
 ///
 /// Algorithm:
 /// 1. Cut the edges that close a loop, leaving a DAG
@@ -87,9 +93,9 @@ pub fn factory_score(deliveries: &[SinkDelivery]) -> f64 {
 /// 4. Repeat 2-3 until the flow on the cut edges settles
 /// 5. Collect each sink's delivery of its configured item
 /// 6. Count unreachable nodes
-pub fn calc_throughput(graph: &FactoryGraph) -> (Vec<SinkDelivery>, usize) {
+pub fn calc_flows(graph: &FactoryGraph) -> (Vec<SinkDelivery>, usize, Vec<HashMap<Item, f64>>) {
     if graph.node_count() == 0 {
-        return (Vec::new(), 0);
+        return (Vec::new(), 0, Vec::new());
     }
 
     let sources: Vec<usize> = (0..graph.node_count())
@@ -104,6 +110,7 @@ pub fn calc_throughput(graph: &FactoryGraph) -> (Vec<SinkDelivery>, usize) {
         return (
             Vec::new(),
             count_unreachable_entities(graph, &HashSet::new()),
+            vec![HashMap::new(); graph.node_count()],
         );
     }
 
@@ -383,7 +390,11 @@ pub fn calc_throughput(graph: &FactoryGraph) -> (Vec<SinkDelivery>, usize) {
         .copied()
         .collect();
 
-    (deliveries, count_unreachable_entities(graph, &on_path))
+    (
+        deliveries,
+        count_unreachable_entities(graph, &on_path),
+        node_outputs,
+    )
 }
 
 /// Count entity units with NO node on a source→sink path. Since dual lanes,
