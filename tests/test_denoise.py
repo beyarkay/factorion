@@ -7,11 +7,14 @@ import numpy as np
 import pytest
 import torch
 
+import factorion_rs
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from helpers import TINY, Channel, LessonKind, blank_entities, build_factory, str2ent  # noqa: E402
-from factorion import FULL_FACTORY_KINDS, LESSON_IS_TRIAL, Factory, apply_placement_action  # noqa: E402
+from factorion import FULL_FACTORY_KINDS, LESSON_IS_TRIAL, Factory, apply_placement_action, items  # noqa: E402
 from denoise import (  # noqa: E402
+    _BELT_ENT_IDS,
     STATE_CHANNELS,
     DenoiserUNet,
     TYPES,
@@ -55,8 +58,21 @@ def test_every_training_factory_is_a_reachable_target(kind):
         assert torch.equal(tokens_to_state(state, free, *(torch.from_numpy(t)[None] for t in (typ, rec, part))), state.long())
         cond = blank_entities(factory)[0].numpy().astype(np.int64)
         world = legalize(cond, typ, rec, part, np.ones(typ.shape))
-        assert np.array_equal(world, factory.world_CWH.numpy()), seed
+        assert np.array_equal(world, state[0, :-1].numpy()), seed
         assert score_world(world, factory.max_throughput, 0.0)["thput_raw"] > 0
+
+
+@pytest.mark.parametrize("kind", [k for k in FULL_FACTORY_KINDS if not LESSON_IS_TRIAL[k]], ids=lambda k: k.name)
+def test_engine_ignores_belt_items(kind):
+    """Belt-ish tiles may hold any item, the model's routing label, without
+    changing what the factory delivers."""
+    world = _factory(size=SharedArgs.size, kind=kind, seed=0).world_CWH.permute(1, 2, 0).numpy().astype(np.int64)
+    belt = np.isin(world[..., Channel.ENTITIES.value], _BELT_ENT_IDS)
+    assert belt.any()
+    labelled = world.copy()
+    labelled[..., Channel.ITEMS.value][belt] = np.random.default_rng(0).integers(1, len(items), belt.sum())
+    for fn in (factorion_rs.simulate_throughput, factorion_rs.py_sink_deliveries):
+        assert fn(labelled) == fn(world)
 
 
 def test_a_confident_prediction_decodes_to_the_factory():
@@ -75,7 +91,7 @@ def test_a_confident_prediction_decodes_to_the_factory():
         picked = [t[0].numpy() for t in model.pick(logits)]
         cond = blank_entities(factory)[0].numpy().astype(np.int64)
         world = legalize(cond, picked[0], picked[1], picked[2], np.ones(picked[0].shape))
-        assert np.array_equal(world, factory.world_CWH.numpy()), kind
+        assert np.array_equal(world, state[0, :-1].numpy()), kind
 
 
 class TestLegalize:
@@ -97,13 +113,13 @@ class TestLegalize:
     def test_majority_of_a_footprint_places_the_whole_machine(self):
         factory = self._asm_factory()
         solved = factory.world_CWH.numpy()
-        _, (typ, rec, part) = _tokens(solved)
+        state, (typ, rec, part) = _tokens(solved)
         x, y = map(int, np.argwhere(solved[0] == _ASM)[0])  # an anchor (min corner)
         holes = typ.copy()
         holes[x, y] = holes[x + 1, y + 1] = holes[x + 2, y] = 0
         cond = blank_entities(factory)[0].numpy().astype(np.int64)
         world = legalize(cond, holes, rec, part, np.ones(typ.shape))
-        assert np.array_equal(world, solved)
+        assert np.array_equal(world, state[0, :-1].numpy())
 
 
 class TestCorrupt:

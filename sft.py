@@ -431,7 +431,7 @@ def val_denoise_metrics(model, val_states, args: SftArgs, device) -> dict:
             noisy = corrupt(clean, free, torch.full((len(s),), t, device=device), model.noise_prior, gen)
             logits = model(tokens_to_state(s, free, *noisy))
             pred = model.pick(logits)
-            masks = {"type": free, "recipe": L.is_asm[clean[0]] & free, "part": (L.n_parts[clean[0]] > 1) & free}
+            masks = {"type": free, "recipe": (L.n_recipes[clean[0]] > 1) & free, "part": (L.n_parts[clean[0]] > 1) & free}
             ok_all = torch.ones(len(s), dtype=torch.bool, device=device)
             for name, p, c in zip(heads, pred, clean):
                 m = masks[name]

@@ -10,14 +10,16 @@ from typing import Any
 import pytest
 import torch
 
+import factorion_rs
+
 os.environ["WANDB_MODE"] = "disabled"
 os.environ["WANDB_DISABLED"] = "true"
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from helpers import TINY, rs_throughput
-from denoise import DenoiserUNet, free_mask, load_denoiser, state_to_tokens, tokens_to_state
-from factorion import Channel, LessonKind, refresh_power
+from denoise import RECIPES, _BELT_ENT_IDS, DenoiserUNet, free_mask, load_denoiser, state_to_tokens, tokens_to_state
+from factorion import Channel, LessonKind, refresh_power, str2ent
 from sft import (
     FactoryStream,
     SftArgs,
@@ -87,6 +89,19 @@ class TestDenoiseStep:
             powered = noisy.long().clone()
             refresh_power(powered)
             assert torch.equal(powered, noisy.long())
+
+    def test_stream_labels_each_belt_with_the_item_flowing_over_it(self):
+        prior = noise_prior_from(torch.stack(list(itertools.islice(_iter_factories(15, 1, 0, 1), 8))))
+        makers = torch.tensor([str2ent("source").value, str2ent("assembling_machine_1").value])
+        for state, _ in itertools.islice(iter(FactoryStream(15, 1, 0.75, SftArgs(), prior)), 8):
+            ent, item = state[Channel.ENTITIES.value].long(), state[Channel.ITEMS.value].long()
+            belt = torch.isin(ent, torch.tensor(_BELT_ENT_IDS))
+            labels = torch.tensor(RECIPES)[state_to_tokens(state[None])[1][0]][belt]
+            flowing = factorion_rs.py_tile_items(state[:-1].long().permute(1, 2, 0).contiguous().numpy())[belt.numpy()]
+            assert labels.tolist() == flowing.tolist()
+            # Every label is an item some source or assembler makes.
+            assert set(labels.tolist()) <= {0, *item[torch.isin(ent, makers)].tolist()}
+            assert (labels > 0).float().mean() > 0.9
 
     def test_backpropagates_both_passes_as_one_averaged_loss(self):
         args = SftArgs()

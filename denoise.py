@@ -3,7 +3,8 @@
 once.
 
 Each tile's state is three tokens: a *type* (entity × direction × underground
-mode, see `TYPES`), a *recipe* (assemblers only) and a *part* — the tile's
+mode, see `TYPES`), a *recipe* (an assembler's, or the item flowing over a
+belt-ish tile) and a *part* — the tile's
 offset inside its multi-tile entity, which is what lets two touching
 assemblers with the same recipe be told apart. Sources, sinks and walls are
 the conditioning: they are never corrupted, never predicted.
@@ -58,6 +59,7 @@ _ASM_MACHINE_ENT_ID = str2ent("assembling_machine_1").value
 _UG_BELT_ENT_ID = str2ent("underground_belt").value
 _SOURCE_ENT_ID = str2ent("source").value
 _SINK_ENT_ID = str2ent("sink").value
+_BELT_ENT_IDS = [str2ent(n).value for n in ("transport_belt", "underground_belt", "splitter")]
 # Everything the model may build; the bulk/stack inserters are the sink/source markers.
 _BUILDABLE = [e for e in entities.values() if e.is_placeable and e.name not in ("bulk_inserter", "stack_inserter")]
 _ASM_RECIPE_ITEM_IDS = tuple(
@@ -93,7 +95,8 @@ TYPES: tuple[tuple[int, int, int], ...] = (
         for m in ((Misc.UNDERGROUND_DOWN.value, Misc.UNDERGROUND_UP.value) if e == _UG_BELT_ENT_ID else (Misc.NONE.value,))
     ),
 )
-RECIPES: tuple[int, ...] = (0, *_ASM_RECIPE_ITEM_IDS)
+# Every item, so a belt-ish tile can name whatever flows over it.
+RECIPES: tuple[int, ...] = tuple(sorted(items))
 N_TYPES, N_RECIPES = len(TYPES), len(RECIPES)
 # part = dx * PART_SIDE + dy, the tile's offset from its entity's min corner
 # (the anchor `py_entity_tiles` and the engine's `unit_anchors` both use).
@@ -108,6 +111,15 @@ for _i, (_e, _d, _m) in enumerate(TYPES):
 _RECIPE_LUT_NP = np.zeros(len(items), dtype=np.int64)
 _RECIPE_LUT_NP[_RECIPES_NP] = np.arange(N_RECIPES)
 _IS_ASM_NP = _TYPES_NP[:, 0] == _ASM_MACHINE_ENT_ID
+# The recipes each type can take, valid ones first in `_RECIPE_TABLE_NP`.
+# Belt-ish tiles carry their item (0: nothing flows) so a chain can plan its
+# routes item by item.
+_RECIPE_VALID_NP = np.zeros((N_TYPES, N_RECIPES), dtype=bool)
+_RECIPE_VALID_NP[~_IS_ASM_NP, 0] = True
+_RECIPE_VALID_NP[np.ix_(_IS_ASM_NP, _RECIPE_LUT_NP[list(_ASM_RECIPE_ITEM_IDS)])] = True
+_RECIPE_VALID_NP[np.isin(_TYPES_NP[:, 0], _BELT_ENT_IDS)] = True
+_N_RECIPES_OF_NP = _RECIPE_VALID_NP.sum(1)
+_RECIPE_TABLE_NP = np.argsort(~_RECIPE_VALID_NP, axis=1, kind="stable")
 # Footprint offsets per type, in part order; one (0, 0) row for 1x1 types.
 _OFFSETS: list[list[tuple[int, int]]] = []
 for _e, _d, _m in TYPES:
@@ -134,7 +146,8 @@ def _luts(device: torch.device) -> SimpleNamespace:
     t = lambda a: torch.as_tensor(a, device=device)  # noqa: E731
     return SimpleNamespace(
         types=t(_TYPES_NP), recipes=t(_RECIPES_NP), type_lut=t(_TYPE_LUT_NP), recipe_lut=t(_RECIPE_LUT_NP),
-        is_asm=t(_IS_ASM_NP), n_parts=t(_N_PARTS_OF_NP), part_table=t(_PART_TABLE_NP),
+        recipe_valid=t(_RECIPE_VALID_NP), n_recipes=t(_N_RECIPES_OF_NP), recipe_table=t(_RECIPE_TABLE_NP),
+        n_parts=t(_N_PARTS_OF_NP), part_table=t(_PART_TABLE_NP),
         part_valid=t(_PART_VALID_NP), tile_cost=t(_TYPE_TILE_COST_NP),
     )
 
@@ -159,8 +172,11 @@ def part_map(world_CWH) -> np.ndarray:
 
 
 def world_to_state(world_CWH) -> np.ndarray:
-    """(STATE_CHANNELS, W, H) uint8 model state of a valid world."""
-    w = np.asarray(world_CWH, dtype=np.int64)
+    """(STATE_CHANNELS, W, H) uint8 model state of a valid world, each
+    belt-ish tile's ITEMS the item flowing over it (the engine ignores it)."""
+    w = np.asarray(world_CWH, dtype=np.int64).copy()
+    belt = np.isin(w[_CH_ENT], _BELT_ENT_IDS)
+    w[_CH_ITEMS][belt] = factorion_rs.py_tile_items(np.ascontiguousarray(w.transpose(1, 2, 0)))[belt]
     return np.concatenate([w, part_map(w)[None]]).astype(np.uint8)
 
 
@@ -204,12 +220,12 @@ def tokens_to_state(cond, free, typ, recipe, part, power=True):
 
 def noise_tokens(prior, shape, generator=None):
     """Tokens drawn from the noise distribution: a type from `prior`, then a
-    uniform recipe (assemblers) and a uniform part of that type's footprint."""
+    uniform recipe and a uniform part, each among those the type can take."""
     L = _luts(prior.device)
     n = math.prod(shape)
     typ = torch.multinomial(prior, n, replacement=True, generator=generator).view(shape)
     u = torch.rand((2, *shape), device=prior.device, generator=generator)
-    recipe = torch.where(L.is_asm[typ], 1 + (u[0] * (N_RECIPES - 1)).long(), 0)
+    recipe = L.recipe_table[typ, (u[0] * L.n_recipes[typ]).long()]
     part = L.part_table[typ, (u[1] * L.n_parts[typ]).long()]
     return typ, recipe, part
 
@@ -359,7 +375,8 @@ class DenoiserUNet(nn.Module):
         L = _luts(logits.device)
         tl, rl, pl = logits.split(self.head_sizes, dim=1)
         typ = _pick(tl, temperature, generator)
-        recipe = torch.where(L.is_asm[typ], 1 + _pick(rl[:, 1:], temperature, generator), 0)
+        recipe_ok = L.recipe_valid[typ].permute(0, 3, 1, 2)
+        recipe = _pick(rl.masked_fill(~recipe_ok, float("-inf")), temperature, generator)
         part_ok = L.part_valid[typ].permute(0, 3, 1, 2)
         return typ, recipe, _pick(pl.masked_fill(~part_ok, float("-inf")), temperature, generator)
 
@@ -382,7 +399,7 @@ class DenoiserUNet(nn.Module):
         tl, rl, pl = logits.split(self.head_sizes, dim=1)
         return {
             "type": ce(tl, typ, freef),
-            "recipe": ce(rl, rec, (L.is_asm[typ] & free).float()),
+            "recipe": ce(rl, rec, ((L.n_recipes[typ] > 1) & free).float()),
             "part": ce(pl, part, (L.n_parts[typ] > 1).float() * freef),
             "cost": (F.softmax(tl, dim=1) * L.tile_cost.view(1, -1, 1, 1)).sum(1).mul(freef).sum() / n_free,
         }
@@ -475,7 +492,7 @@ def legalize(cond_CWH: np.ndarray, typ: np.ndarray, recipe: np.ndarray, part: np
         tiles = [(ax + dx, ay + dy) for dx, dy in offs]
         if not all(0 <= u < W and 0 <= v < H and free[u, v] and not claimed[u, v] for u, v in tiles):
             continue
-        r = max(rs, key=rs.__getitem__) if e == _ASM_MACHINE_ENT_ID else 0
+        r = max(rs, key=rs.__getitem__) if _N_RECIPES_OF_NP[ty] > 1 else 0
         for u, v in tiles:
             claimed[u, v] = True
             world[_CH_ENT, u, v], world[_CH_DIR, u, v], world[_CH_MISC, u, v] = _TYPES_NP[ty]
@@ -485,6 +502,8 @@ def legalize(cond_CWH: np.ndarray, typ: np.ndarray, recipe: np.ndarray, part: np
     for c, col in ((_CH_ENT, 0), (_CH_DIR, 1), (_CH_MISC, 2)):
         world[c][single] = _TYPES_NP[flat, col][single]
     world[_CH_ITEMS][single] = 0
+    belt = single & np.isin(ent, _BELT_ENT_IDS)
+    world[_CH_ITEMS][belt] = _RECIPES_NP[recipe][belt]
     refresh_power(torch.from_numpy(world))
     return world
 
