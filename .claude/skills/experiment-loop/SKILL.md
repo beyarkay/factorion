@@ -84,7 +84,9 @@ the metric against the baseline at matched x, and it flags:
   It lists each number in the prose that no pasted table or code block
   contains: a rounding, a percentage, or a misreading. Trace each one before
   posting. A correctly pasted table was once followed by prose claiming 3%
-  where it showed 0.00.
+  where it showed 0.00. Lint and post in separate steps: read the lint output
+  before posting. Lint exits 1 when it flags anything, so a chained
+  `lint && post` refuses to post.
 - **Build comment bodies without the shell expanding them.** Write the body
   with a file tool, or use a quoted heredoc (`<<'EOF'`). In an unquoted heredoc,
   a markdown code span such as `` `active` `` runs as a command and silently

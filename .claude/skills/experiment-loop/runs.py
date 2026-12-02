@@ -290,6 +290,8 @@ def lint(a) -> None:
     for n, line in flagged:
         print(f"{n:>8}  {line}")
     print(f"{len(flagged)} numbers in the prose are not in a pasted block: trace each before posting")
+    # Non-zero when anything is flagged, so `lint && post` can't post untraced numbers.
+    sys.exit(1 if flagged else 0)
 
 
 def close(a) -> None:
