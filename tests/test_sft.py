@@ -1,6 +1,7 @@
 """Tests for SFT pre-training pipeline."""
 
 import itertools
+from dataclasses import replace
 import json
 import os
 import re
@@ -344,7 +345,8 @@ class TestArtifactNameHelpers:
             width=48,
             levels=3,
         )
-        assert _artifact_name(args) == "dn-s16-n200k-bs1024-lr3e-4-w48x3b2a4"
+        assert _artifact_name(args) == "dn-s16-n200k-bs1024-lr3e-4-w48x3b2a4-dense0.3"
+        assert _artifact_name(replace(args, dense_frac=0.0)) == "dn-s16-n200k-bs1024-lr3e-4-w48x3b2a4"
 
     def test_artifact_name_stable_across_runs(self):
         """Two SftArgs with the same hyperparams must produce the same
