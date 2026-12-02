@@ -225,6 +225,13 @@ def _iter_factories(size, base_seed, worker_id, num_workers, box_frac=0.0):
         yield torch.from_numpy(world_to_state(factory.world_CWH))
 
 
+def _dense_states(path: str) -> torch.Tensor:
+    """Model states of the searched factories in `path` (`worlds`, a uint8
+    (N, C, W, H) array): layouts denser than any generator builds."""
+    worlds = np.load(Path(__file__).parent / path)["worlds"].astype(np.int64)
+    return torch.from_numpy(np.stack([world_to_state(w) for w in worlds]))
+
+
 class FactoryStream(IterableDataset):
     """Generates training factories on the fly, sharded across DataLoader workers.
 
@@ -244,7 +251,13 @@ class FactoryStream(IterableDataset):
         info = torch.utils.data.get_worker_info()
         worker_id = 0 if info is None else info.id
         num_workers = 1 if info is None else info.num_workers
+        dense = _dense_states(self.args.dense_path) if self.args.dense_frac else None
+        if dense is not None and dense.shape[-2:] != (self.size, self.size):
+            dense = None  # searched at another grid size
+        rng = random.Random(self.base_seed + worker_id)
         for state in _iter_factories(self.size, self.base_seed, worker_id, num_workers, self.box_frac):
+            if dense is not None and rng.random() < self.args.dense_frac:
+                state = dense[rng.randrange(len(dense))]
             states = state.long().expand(self.args.noise_repeats, -1, -1, -1)
             yield state, corrupt_states(states, self.args, self.prior).to(torch.uint8)
 

@@ -151,6 +151,12 @@ class SftArgs(SharedArgs):
     noise_one_frac: float = 0.1
     """fraction of examples that are pure noise (level 1), where generation
     starts; the rest are uniform in [0, 1]"""
+    dense_frac: float = 0.3
+    """fraction of examples drawn from searched dense factories (`dense_path`)
+    instead of the generators"""
+    dense_path: str = "data/dense_factories.npz"
+    """searched factories: `scripts/inserter_search.py` run on training-range
+    lessons, each at or above its lesson's throughput"""
     unroll: bool = True
     """also train on the model's own sampled prediction (SUNDAE's unrolled
     denoising), the input every generation step after the first sees"""

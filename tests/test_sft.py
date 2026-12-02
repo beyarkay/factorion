@@ -7,6 +7,7 @@ import re
 import sys
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 
@@ -87,6 +88,16 @@ class TestDenoiseStep:
             powered = noisy.long().clone()
             refresh_power(powered)
             assert torch.equal(powered, noisy.long())
+
+    def test_stream_mixes_in_dense_factories(self, tmp_path):
+        from factorion import build_factory
+
+        world = build_factory(size=15, kind=LessonKind.DIRECT_INSERT_2IN, seed=1).world_CWH.numpy()
+        np.savez(tmp_path / "dense.npz", worlds=world[None].astype(np.uint8))
+        args = SftArgs(dense_frac=1.0, dense_path=str(tmp_path / "dense.npz"))
+        prior = noise_prior_from(torch.stack(list(itertools.islice(_iter_factories(15, 1, 0, 1), 8))))
+        states = [s for s, _ in itertools.islice(iter(FactoryStream(15, 1, 0.0, args, prior)), 3)]
+        assert all(torch.equal(s[: world.shape[0]].long(), torch.from_numpy(world).long()) for s in states)
 
     def test_backpropagates_both_passes_as_one_averaged_loss(self):
         args = SftArgs()
