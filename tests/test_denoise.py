@@ -75,6 +75,20 @@ def test_engine_ignores_belt_items(kind):
         assert fn(labelled) == fn(world)
 
 
+def test_belts_without_flow_keep_their_label():
+    """A belt nothing flows over keeps the label it was given; a flowing one
+    takes the item that flows over it."""
+    world = _factory(size=SharedArgs.size, kind=LessonKind.MOVE_ONE_ITEM, seed=0).world_CWH.numpy().astype(np.int64)
+    ent, it = world[Channel.ENTITIES.value], world[Channel.ITEMS.value]
+    flowing = np.isin(ent, _BELT_ENT_IDS)
+    x, y = np.argwhere(ent == 0)[0]
+    ent[x, y], it[x, y], world[Channel.DIRECTION.value, x, y] = str2ent("transport_belt").value, 7, 1
+    it[flowing] = 7
+    state = world_to_state(world)
+    assert state[Channel.ITEMS.value, x, y] == 7
+    assert (state[Channel.ITEMS.value][flowing] != 7).all()
+
+
 def test_a_confident_prediction_decodes_to_the_factory():
     """Logits that put all their mass on a solved factory's tokens decode,
     through `pick` and `legalize`, to exactly that factory — assemblers and

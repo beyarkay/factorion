@@ -173,10 +173,13 @@ def part_map(world_CWH) -> np.ndarray:
 
 def world_to_state(world_CWH) -> np.ndarray:
     """(STATE_CHANNELS, W, H) uint8 model state of a valid world, each
-    belt-ish tile's ITEMS the item flowing over it (the engine ignores it)."""
+    belt-ish tile's ITEMS the item flowing over it (the engine ignores it).
+    A belt nothing flows over keeps its label: zeroing the unfinished routes
+    of RL's best builds trains the model to drop its routing plan."""
     w = np.asarray(world_CWH, dtype=np.int64).copy()
-    belt = np.isin(w[_CH_ENT], _BELT_ENT_IDS)
-    w[_CH_ITEMS][belt] = factorion_rs.py_tile_items(np.ascontiguousarray(w.transpose(1, 2, 0)))[belt]
+    flow = factorion_rs.py_tile_items(np.ascontiguousarray(w.transpose(1, 2, 0)))
+    relabel = np.isin(w[_CH_ENT], _BELT_ENT_IDS) & (flow != 0)
+    w[_CH_ITEMS][relabel] = flow[relabel]
     return np.concatenate([w, part_map(w)[None]]).astype(np.uint8)
 
 
