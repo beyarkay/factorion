@@ -111,7 +111,7 @@ class RlArgs(SharedArgs):
     """factories per iteration"""
     group_size: int = 32
     """builds per factory; the model trains toward the best of them"""
-    temperature: float = 1.5
+    temperature: float = 1.0
     """sampling temperature of the builds: hotter widens the best of a
     group without hurting the typical build (the eval keeps 1.0)"""
     sft_coef: float = 0.3
